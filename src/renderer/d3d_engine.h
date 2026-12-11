@@ -9,10 +9,12 @@
 #include <windows.h>
 
 #include <atomic>
+#include <cstdint>
 #include <functional>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace ff {
 
@@ -48,6 +50,22 @@ struct RenderStatsSnapshot {
     VisualBounds visualBounds;
     uint8_t hoverAlpha = 0;
     bool decodingOk = true;
+    uint64_t targetGeomSeq = 0;
+    uint64_t appliedGeomSeq = 0;
+    uint64_t staleResizeAborts = 0;
+    int ulwWidth = 0;
+    int ulwHeight = 0;
+};
+
+struct UiCommitFrame {
+    uint64_t seq = 0;
+    int widthPx = 0;
+    int heightPx = 0;
+    bool hasPos = false;
+    int dstX = 0;
+    int dstY = 0;
+    int opacityPct = 100;
+    std::vector<uint32_t> bgra;
 };
 
 struct RenderCallbacks {
@@ -55,6 +73,7 @@ struct RenderCallbacks {
     std::function<void(const std::string& clipId, int generation, const std::string& source, bool isLoopEnd)> onClipEvent;
     std::function<void(const std::string& clipId, const std::string& err)> onClipFailed;
     std::function<void(uint8_t alphaByte)> onHoverAlphaReady;
+    std::function<bool(uint64_t seq)> onResizeFrameReady;
     std::function<void(const std::string& eventName, const Json& details)> onEdgeLog;
 };
 
@@ -66,12 +85,16 @@ public:
     void stop();
 
     void setWindowCanvasSize(int widthPx, int heightPx, float dpiScale);
+    void setWindowCanvasTarget(int widthPx, int heightPx, float dpiScale, bool hasTargetPos, int dstX, int dstY);
+    void cancelPendingResizePosition();
+    bool takePendingUiCommit(uint64_t seq, UiCommitFrame& outFrame);
+    void ackUiGeomCommit(uint64_t seq, bool applied);
     void setOpacity(int opacityPct);          // 0..100
     void setPlaybackRate(double rate);        // 0.50..2.00
     void setPaused(bool paused);
     void setSessionLocked(bool locked);
     void setReducedMotion(bool reduced);
-    void setCursorProbeNorm(bool inside, float canvasU, float canvasV);
+    void setCursorProbeNorm(bool inside, float canvasU, float canvasV, int probeW = 0, int probeH = 0);
     void showHint(const std::string& textUtf8, int durationMs = 1800);
 
     void requestClip(const std::string& clipId, const std::string& source, int generation, bool manualRestart);

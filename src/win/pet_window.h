@@ -25,13 +25,28 @@ inline constexpr UINT WM_APP_AUDIO_UPDATE = WM_APP + 5;
 inline constexpr UINT WM_APP_CHATGPT_UPDATE = WM_APP + 6;
 inline constexpr UINT WM_APP_SHOW_HINT = WM_APP + 7;
 inline constexpr UINT WM_APP_HTTP_ACTION = WM_APP + 8;
+inline constexpr UINT WM_APP_COMMIT_RESIZE_FRAME = WM_APP + 9;
 inline constexpr UINT WM_APP_TRAY_CALLBACK = WM_APP + 10;
+
+inline constexpr double kCanonicalStageCenterX = 0.50;
+inline constexpr double kCanonicalStageCenterY = 0.55;
+
+struct ResizeSessionAnchor {
+    bool active = false;
+    double centerX = 0.0;
+    double centerY = 0.0;
+};
+
+SIZE computeLogicalCanvasSize(int sizePx, UINT dpi);
+POINT computeAnchoredRawOrigin(ResizeSessionAnchor& anchor, int curX, int curY, int curW, int curH, int newW, int newH, bool anchorVisualCenter);
+POINT computeWorkAreaClampedOrigin(int rawX, int rawY, int w, int h, const VisualBounds& vb, const RECT& wa);
 
 class PetApplication {
 public:
     ~PetApplication();
 
     int run(HINSTANCE hInst, bool openSettingsOnStart);
+    static int runResizeVerification(HINSTANCE hInst, const std::wstring& outReportPath);
 
 private:
     static LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -41,7 +56,12 @@ private:
     void shutdownAll();
 
     // Window layout, bounds, drag & click-through
-    void applyWindowSizeAndPosition(bool anchorVisualCenter, bool clampToWorkArea);
+    void applyWindowSizeAndPosition(bool anchorVisualCenter, bool clampToWorkArea, UINT explicitDpi = 0);
+    bool ensureUiCommitDibSize(int w, int h);
+    void releaseUiCommitDib();
+    bool commitResizeFrameOnUiThread(uint64_t seq);
+    void updateAuthRect(int x, int y, int w, int h);
+    void syncAuthRectFromHwnd();
     void applyClickThroughEffective();
     void applyOpacityAndAudioPause();
     void updateTrayTooltip();
@@ -112,6 +132,23 @@ private:
     std::string audioStatus_ = "等待初始化";
     bool reducedMotion_ = false;
     bool isLocked_ = false;
+    bool verifyMode_ = false;
+
+    // Authoritative target window geometry & session-scoped canonical resize anchor
+    bool authRectValid_ = false;
+    int authX_ = 0;
+    int authY_ = 0;
+    int authW_ = 440;
+    int authH_ = 248;
+    ResizeSessionAnchor resizeAnchor_{};
+
+    HDC uiCommitScreenDc_ = nullptr;
+    HDC uiCommitMemDc_ = nullptr;
+    HBITMAP uiCommitDibBmp_ = nullptr;
+    HGDIOBJ uiCommitOldBmp_ = nullptr;
+    uint32_t* uiCommitBits_ = nullptr;
+    int uiCommitW_ = 0;
+    int uiCommitH_ = 0;
 
     // Drag & gesture tracking (6 DIP threshold, 230ms dblclick, 1200ms wheel, SWP_NOSIZE)
     bool lbuttonDown_ = false;

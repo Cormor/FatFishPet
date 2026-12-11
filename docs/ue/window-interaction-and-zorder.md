@@ -13,7 +13,7 @@
 
 ### 1. 主窗口基础属性
 
-- 创建参数：原生 Win32 顶层无框窗口，扩展样式 `WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED`；渲染通过 `UpdateLayeredWindowIndirect`（`pptDst = nullptr` 永不与拖动 `SetWindowPos` 抢坐标、紧致脏矩形 `prcDirty` 与预乘 `AC_SRC_ALPHA`）合成到桌面，避免持续 SwapChain 提交触发的显卡驱动高 CPU。
+- 创建参数：原生 Win32 顶层无框窗口，扩展样式 `WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED`；常规动画帧通过渲染线程 `UpdateLayeredWindowIndirect`（`pptDst = nullptr` 不干扰拖动 `SetWindowPos`，紧致脏矩形 `prcDirty` 与预乘 `AC_SRC_ALPHA`）合成到桌面；仅当窗口大小、工作区限位位置或 DPI 变化时，由 UI 主线程经 `WM_APP_COMMIT_RESIZE_FRAME` 在单次 `UpdateLayeredWindowIndirect(pptDst, psize)` 中原子提交目标坐标与新尺寸位图（进入拖动态时自动忽略未落地缩放坐标），彻底消除跨线程尺寸回退与死锁。
 - **绝不占任务栏、绝不抢焦点**：主窗与设置窗均不在 Windows 任务栏显示按钮；主窗首显与恢复均使用 `ShowWindow(hwnd, SW_SHOWNOACTIVATE)`，确保前台工作窗口继续接收键盘输入。
 - **单实例与离线隔离**：采用唯一命名互斥体 `Local\FatFishPet.SingleInstance` 与隐式唤醒消息唤出设置窗；主程序保持纯离线本地运行，不连接任何外网。
 
@@ -34,9 +34,9 @@
   - 右键：弹出 Win32 原生上下文菜单；
   - 按住拖动：移动至少 `6 DIP` 才进入拖动状态（`drag.active = true`），进入拖动后即使回到起点也不再误触发单击/摸头。
 - **原生只移动（防分数缩放膨胀）**：
-  - 进程 Manifest 声明 `PerMonitorAwareV2`。所有位置移动直接在主窗线程对固定 HWND 执行 `SetWindowPos(hwnd, nullptr, physX, physY, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER)`，物理像素一步到位。
+  - 进程 Manifest 声明 `PerMonitorAwareV2`。常规拖动与非缩放位移直接在主窗线程对固定 HWND 执行 `SetWindowPos(hwnd, nullptr, physX, physY, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER)` 物理像素一步到位；缩放或跨 DPI 尺寸重算则由 UI 线程通过 `UpdateLayeredWindowIndirect(pptDst, psize)` 将新像素与锚点位移在单帧原子落地，不在缩放前先行用 `SetWindowPos` 改尺寸。
   - 拖动起止分别记录原生 `GetWindowRect` / `GetClientRect` 物理坐标与尺寸；松手后把实际位移送入行为引擎（用于决定左转奔跑、螃蟹走路、踏步或悬空反馈）并防抖持久化新逻辑坐标到 `settings.json`。
-- **按可见轮廓限位**：屏幕四侧边界依据目标显示器的 `MONITORINFO.rcWork` 与当前 `visibleRegion` 计算，允许透明留白出屏、确保人物本体始终留在工作区内。`WM_DISPLAYCHANGE` 或 `WM_DPICHANGED` 时仅按 `round(requestedSize * newDpi / 96.0)` 重算物理尺寸、不回写污染 `settings.size`，并自动执行 `constrainWindow()` 归位。
+- **按可见轮廓限位与规范锚点**：屏幕四侧边界依据目标显示器的 `MONITORINFO.rcWork` 与当前 `visibleRegion` 计算，允许透明留白出屏、确保人物本体始终留在工作区内。缩放与 `WM_DPICHANGED`（优先取 `HIWORD(wParam)`）围绕规范舞台中心 `(0.50, 0.55)`（会话期 `double` 锚点，不被工作区限位覆写）重算，不回写污染 `settings.size`；跨 DPI 拖放结束（`WM_LBUTTONUP` / `WM_CAPTURECHANGED`）、真实进入 `dragging_` 或单路径 `WM_DISPLAYCHANGE`（带 `!dragging_` 守卫）时重置缩放锚点后再限位归位。
 
 ### 4. 防风暴置顶层级监测与自愈契约
 

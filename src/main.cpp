@@ -16,6 +16,13 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
 
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (argv && argc >= 3 && wcscmp(argv[1], L"--verify-resize") == 0) {
+        std::wstring outReport = argv[2];
+        int rc = ff::PetApplication::runResizeVerification(hInstance, outReport);
+        LocalFree(argv);
+        CoUninitialize();
+        return rc;
+    }
     if (argv && argc >= 3 && wcscmp(argv[1], L"--verify-render") == 0) {
         std::wstring outDir = argv[2];
         std::wstring repoRoot = ff::GetRepoRootDirectory();

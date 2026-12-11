@@ -13,6 +13,50 @@
 
 namespace ff {
 
+SIZE computeLogicalCanvasSize(int sizePx, UINT dpi) {
+    int clampedSize = std::clamp(sizePx, 96, 2048);
+    UINT effDpi = (dpi == 0) ? 96u : dpi;
+    int w = std::max(96, MulDiv(clampedSize, static_cast<int>(effDpi), 96));
+    int h = std::max(54, MulDiv(w, 720, 1280));
+    return SIZE{w, h};
+}
+
+POINT computeAnchoredRawOrigin(
+    ResizeSessionAnchor& anchor, int curX, int curY, int curW, int curH,
+    int newW, int newH, bool anchorVisualCenter) {
+    if (!anchorVisualCenter) {
+        return POINT{curX, curY};
+    }
+    if (!anchor.active) {
+        anchor.centerX = static_cast<double>(curX) + kCanonicalStageCenterX * static_cast<double>(std::max(1, curW));
+        anchor.centerY = static_cast<double>(curY) + kCanonicalStageCenterY * static_cast<double>(std::max(1, curH));
+        anchor.active = true;
+    }
+    int rawX = static_cast<int>(std::llround(anchor.centerX - kCanonicalStageCenterX * static_cast<double>(newW)));
+    int rawY = static_cast<int>(std::llround(anchor.centerY - kCanonicalStageCenterY * static_cast<double>(newH)));
+    return POINT{rawX, rawY};
+}
+
+POINT computeWorkAreaClampedOrigin(int rawX, int rawY, int w, int h, const VisualBounds& vb, const RECT& wa) {
+    float lFrac = vb.valid ? vb.left : 0.25f;
+    float tFrac = vb.valid ? vb.top : 0.12f;
+    float rFrac = vb.valid ? vb.right : 0.75f;
+    float bFrac = vb.valid ? vb.bottom : 0.94f;
+
+    int visL = static_cast<int>(std::round(lFrac * w));
+    int visT = static_cast<int>(std::round(tFrac * h));
+    int visR = static_cast<int>(std::round(rFrac * w));
+    int visB = static_cast<int>(std::round(bFrac * h));
+
+    int x = rawX;
+    int y = rawY;
+    if (x + visR > wa.right) x = wa.right - visR;
+    if (x + visL < wa.left) x = wa.left - visL;
+    if (y + visB > wa.bottom) y = wa.bottom - visB;
+    if (y + visT < wa.top) y = wa.top - visT;
+    return POINT{x, y};
+}
+
 namespace {
 
 constexpr wchar_t kPetWndClass[] = L"FatFishPetHostWnd";
@@ -126,26 +170,23 @@ bool PetApplication::initAll() {
     startupVbsPath_ = repoRoot_ + L"\\Start.vbs";
     webViewUserDataDir_ = getLocalAppDataSubdir(L"FatFishPet\\WebView2");
 
-    std::string pakErr;
-    if (!pak_.load(pakPath_, pakErr)) {
-        config_.init(repoRoot_);
-        Json d = Json::object();
-        d["path"] = WideToUtf8(pakPath_);
-        d["error"] = pakErr;
-        config_.logEdge("pak-load-failed", d);
-        MessageBoxW(nullptr, (L"无法加载大肥鱼动画包:\n" + pakPath_ +
-                    L"\n\n请从 GitHub Releases 下载 assets\\fatfish.pak 放到上述路径，或参考 README.md 运行 tools\\build_compact_pak.py 重建。\n(" +
-                    Utf8ToWide(pakErr) + L")").c_str(),
-                    L"大肥鱼启动失败", MB_OK | MB_ICONERROR);
-        return false;
-    }
-
     config_.init(repoRoot_);
     {
         std::lock_guard<std::mutex> lk(coreMtx_);
         settings_ = config_.loadSettings();
         // Keep OS HKCU Run entry in sync with settings.launchOnStartup
         config_.syncStartupRegistry(settings_.launchOnStartup, startupVbsPath_);
+    }
+
+    std::string pakErr;
+    if (!pak_.load(pakPath_, pakErr)) {
+        Json d = Json::object();
+        d["path"] = WideToUtf8(pakPath_);
+        d["error"] = pakErr;
+        config_.logEdge("pak-load-failed", d);
+        MessageBoxW(nullptr, (L"无法加载大肥鱼动画包:\n" + pakPath_ + L"\n" + Utf8ToWide(pakErr)).c_str(),
+                    L"大肥鱼启动失败", MB_OK | MB_ICONERROR);
+        return false;
     }
 
     if (!behavior_.loadRules(rulesPath_, pak_)) {
@@ -194,6 +235,16 @@ bool PetApplication::initAll() {
         nullptr, nullptr, hInst_, this);
     if (!hwnd_) return false;
 
+    UINT winDpiInit = GetDpiForWindow(hwnd_);
+    if (winDpiInit != 0 && winDpiInit != dpi) {
+        SIZE initSz = computeLogicalCanvasSize(settings_.size, winDpiInit);
+        if (initSz.cx != initW || initSz.cy != initH) {
+            SetWindowPos(hwnd_, nullptr, initX, initY, initSz.cx, initSz.cy, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+            initW = initSz.cx;
+            initH = initSz.cy;
+        }
+    }
+    updateAuthRect(initX, initY, initW, initH);
     clampWindowToWorkArea(!hasPos);
 
     // Register Raw Input Mouse for zero-timer hover transparency + gentle behavior presence
@@ -226,6 +277,9 @@ bool PetApplication::initAll() {
     rcb.onHoverAlphaReady = [this](uint8_t alphaByte) {
         if (hwnd_) PostMessageW(hwnd_, WM_APP_HOVER_ALPHA, static_cast<WPARAM>(alphaByte), 0);
     };
+    rcb.onResizeFrameReady = [this](uint64_t seq) -> bool {
+        return hwnd_ && PostMessageW(hwnd_, WM_APP_COMMIT_RESIZE_FRAME, static_cast<WPARAM>(seq), 0) != FALSE;
+    };
     rcb.onEdgeLog = [this](const std::string& ev, const Json& details) {
         config_.logEdge(ev, details);
     };
@@ -240,7 +294,8 @@ bool PetApplication::initAll() {
     if (winDpi == 0) winDpi = dpi;
     RECT rcNow{};
     GetWindowRect(hwnd_, &rcNow);
-    renderer_.setWindowCanvasSize(rcNow.right - rcNow.left, rcNow.bottom - rcNow.top, static_cast<float>(winDpi) / 96.0f);
+    updateAuthRect(rcNow.left, rcNow.top, rcNow.right - rcNow.left, rcNow.bottom - rcNow.top);
+    renderer_.setWindowCanvasTarget(rcNow.right - rcNow.left, rcNow.bottom - rcNow.top, static_cast<float>(winDpi) / 96.0f, false, rcNow.left, rcNow.top);
     renderer_.setPlaybackRate(settings_.playbackRate);
     renderer_.setReducedMotion(reducedMotion_);
     applyOpacityAndAudioPause();
@@ -282,7 +337,6 @@ bool PetApplication::initAll() {
         behavior_.onKeyboardOrInputIdleMs(idleMs);
     };
     scb.onDisplayOrTopologyChanged = [this]() {
-        clampWindowToWorkArea(true);
         scheduleZOrderCheck(250);
     };
     sysMonitor_.attachWindow(hwnd_, GetCurrentProcessId(), std::move(scb));
@@ -367,6 +421,7 @@ void PetApplication::shutdownAll() {
     sysMonitor_.detach();
     settingsHost_.closeNow();
     renderer_.stop();
+    releaseUiCommitDib();
     trayMenu_.detachTray();
     if (hwnd_ && IsWindow(hwnd_)) {
         DestroyWindow(hwnd_);
@@ -439,48 +494,200 @@ void PetApplication::applyOpacityAndAudioPause() {
     updateTrayTooltip();
 }
 
-void PetApplication::applyWindowSizeAndPosition(bool anchorVisualCenter, bool clampToWork) {
+void PetApplication::updateAuthRect(int x, int y, int w, int h) {
+    authX_ = x;
+    authY_ = y;
+    authW_ = std::max(96, w);
+    authH_ = std::max(54, h);
+    authRectValid_ = true;
+}
+
+void PetApplication::syncAuthRectFromHwnd() {
     if (!hwnd_) return;
-    UINT dpi = GetDpiForWindow(hwnd_);
+    RECT rc{};
+    if (GetWindowRect(hwnd_, &rc)) {
+        updateAuthRect(rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top);
+    }
+}
+
+bool PetApplication::ensureUiCommitDibSize(int w, int h) {
+    w = std::max(64, w);
+    h = std::max(48, h);
+    if (uiCommitDibBmp_ && w == uiCommitW_ && h == uiCommitH_) return true;
+
+    if (!uiCommitScreenDc_) uiCommitScreenDc_ = GetDC(nullptr);
+    if (!uiCommitMemDc_ && uiCommitScreenDc_) uiCommitMemDc_ = CreateCompatibleDC(uiCommitScreenDc_);
+    if (!uiCommitScreenDc_ || !uiCommitMemDc_) return false;
+
+    if (uiCommitDibBmp_) {
+        SelectObject(uiCommitMemDc_, uiCommitOldBmp_);
+        DeleteObject(uiCommitDibBmp_);
+        uiCommitDibBmp_ = nullptr;
+        uiCommitBits_ = nullptr;
+    }
+
+    BITMAPINFO bi{};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = w;
+    bi.bmiHeader.biHeight = -h;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    void* rawBits = nullptr;
+    uiCommitDibBmp_ = CreateDIBSection(uiCommitScreenDc_, &bi, DIB_RGB_COLORS, &rawBits, nullptr, 0);
+    if (!uiCommitDibBmp_ || !rawBits) return false;
+    uiCommitOldBmp_ = SelectObject(uiCommitMemDc_, uiCommitDibBmp_);
+    uiCommitBits_ = static_cast<uint32_t*>(rawBits);
+    uiCommitW_ = w;
+    uiCommitH_ = h;
+    return true;
+}
+
+void PetApplication::releaseUiCommitDib() {
+    if (uiCommitDibBmp_) {
+        SelectObject(uiCommitMemDc_, uiCommitOldBmp_);
+        DeleteObject(uiCommitDibBmp_);
+        uiCommitDibBmp_ = nullptr;
+        uiCommitBits_ = nullptr;
+    }
+    if (uiCommitMemDc_) { DeleteDC(uiCommitMemDc_); uiCommitMemDc_ = nullptr; }
+    if (uiCommitScreenDc_) { ReleaseDC(nullptr, uiCommitScreenDc_); uiCommitScreenDc_ = nullptr; }
+    uiCommitW_ = 0;
+    uiCommitH_ = 0;
+}
+
+bool PetApplication::commitResizeFrameOnUiThread(uint64_t seq) {
+    UiCommitFrame frame;
+    if (!renderer_.takePendingUiCommit(seq, frame)) {
+        renderer_.ackUiGeomCommit(seq, false);
+        return false;
+    }
+    if (!hwnd_ || !IsWindow(hwnd_) || frame.bgra.size() < static_cast<size_t>(frame.widthPx) * frame.heightPx) {
+        renderer_.ackUiGeomCommit(seq, false);
+        return false;
+    }
+    if (!ensureUiCommitDibSize(frame.widthPx, frame.heightPx)) {
+        renderer_.ackUiGeomCommit(seq, false);
+        return false;
+    }
+
+    memcpy(uiCommitBits_, frame.bgra.data(), static_cast<size_t>(frame.widthPx) * frame.heightPx * 4);
+
+    RECT curRc{};
+    GetWindowRect(hwnd_, &curRc);
+    POINT ptDst{curRc.left, curRc.top};
+    if (frame.hasPos && !dragging_) {
+        ptDst = POINT{frame.dstX, frame.dstY};
+    }
+
+    BYTE constAlpha = static_cast<BYTE>(std::clamp((frame.opacityPct * 255 + 50) / 100, 0, 255));
+    BLENDFUNCTION bf{AC_SRC_OVER, 0, constAlpha, AC_SRC_ALPHA};
+    POINT ptSrc{0, 0};
+    SIZE winSz{frame.widthPx, frame.heightPx};
+    UPDATELAYEREDWINDOWINFO ulwi{};
+    ulwi.cbSize = sizeof(ulwi);
+    ulwi.hdcDst = uiCommitScreenDc_;
+    ulwi.pptDst = &ptDst;
+    ulwi.psize = &winSz;
+    ulwi.hdcSrc = uiCommitMemDc_;
+    ulwi.pptSrc = &ptSrc;
+    ulwi.pblend = &bf;
+    ulwi.dwFlags = ULW_ALPHA;
+
+    BOOL ok = UpdateLayeredWindowIndirect(hwnd_, &ulwi);
+    if (!ok) {
+        Json d = Json::object();
+        d["err"] = static_cast<int64_t>(GetLastError());
+        d["w"] = frame.widthPx;
+        d["h"] = frame.heightPx;
+        config_.logEdge("ulw-ui-commit-failed", d);
+        renderer_.ackUiGeomCommit(seq, false);
+        return false;
+    }
+
+    if (!dragging_) {
+        updateAuthRect(ptDst.x, ptDst.y, frame.widthPx, frame.heightPx);
+    } else {
+        updateAuthRect(curRc.left, curRc.top, frame.widthPx, frame.heightPx);
+    }
+    renderer_.ackUiGeomCommit(seq, true);
+    return true;
+}
+
+void PetApplication::applyWindowSizeAndPosition(bool anchorVisualCenter, bool clampToWork, UINT explicitDpi) {
+    if (!hwnd_) return;
+    UINT dpi = explicitDpi ? explicitDpi : GetDpiForWindow(hwnd_);
     if (dpi == 0) dpi = 96;
 
-    RECT oldRc{};
-    GetWindowRect(hwnd_, &oldRc);
-    int oldW = std::max(1L, oldRc.right - oldRc.left);
-    int oldH = std::max(1L, oldRc.bottom - oldRc.top);
+    RECT rcFallback{};
+    GetWindowRect(hwnd_, &rcFallback);
+    int oldX = authRectValid_ ? authX_ : rcFallback.left;
+    int oldY = authRectValid_ ? authY_ : rcFallback.top;
+    int oldW = authRectValid_ ? authW_ : std::max(1L, rcFallback.right - rcFallback.left);
+    int oldH = authRectValid_ ? authH_ : std::max(1L, rcFallback.bottom - rcFallback.top);
+
+    SIZE newSz = computeLogicalCanvasSize(settings_.size, dpi);
+    int newW = newSz.cx;
+    int newH = newSz.cy;
+
+    POINT rawPt = computeAnchoredRawOrigin(resizeAnchor_, oldX, oldY, oldW, oldH, newW, newH, anchorVisualCenter);
+    int targetX = rawPt.x;
+    int targetY = rawPt.y;
 
     RenderStatsSnapshot snap = renderer_.snapshotStats();
-    float cxFrac = snap.visualBounds.valid ? ((snap.visualBounds.left + snap.visualBounds.right) * 0.5f) : 0.5f;
-    float cyFrac = snap.visualBounds.valid ? ((snap.visualBounds.top + snap.visualBounds.bottom) * 0.5f) : 0.52f;
-    int oldVisCenterX = oldRc.left + static_cast<int>(std::round(cxFrac * oldW));
-    int oldVisCenterY = oldRc.top + static_cast<int>(std::round(cyFrac * oldH));
-
-    int newW = std::max(96, MulDiv(settings_.size, dpi, 96));
-    int newH = std::max(54, MulDiv(newW, 720, 1280));
-    int newX = oldRc.left;
-    int newY = oldRc.top;
-
-    if (anchorVisualCenter) {
-        newX = oldVisCenterX - static_cast<int>(std::round(cxFrac * newW));
-        newY = oldVisCenterY - static_cast<int>(std::round(cyFrac * newH));
+    VisualBounds vb = snap.visualBounds;
+    if (!vb.valid) {
+        std::lock_guard<std::mutex> lk(coreMtx_);
+        vb = settings_.visualBounds;
     }
 
-    SetWindowPos(hwnd_, nullptr, newX, newY, newW, newH, SWP_NOZORDER | SWP_NOACTIVATE);
-    renderer_.setWindowCanvasSize(newW, newH, static_cast<float>(dpi) / 96.0f);
     if (clampToWork) {
-        clampWindowToWorkArea(true);
+        POINT center{
+            rawPt.x + static_cast<int>(std::llround(kCanonicalStageCenterX * newW)),
+            rawPt.y + static_cast<int>(std::llround(kCanonicalStageCenterY * newH))
+        };
+        RECT wa = getWorkAreaForPointOrDefault(true, center, hwnd_);
+        POINT clamped = computeWorkAreaClampedOrigin(rawPt.x, rawPt.y, newW, newH, vb, wa);
+        targetX = clamped.x;
+        targetY = clamped.y;
     }
+
+    updateAuthRect(targetX, targetY, newW, newH);
+    {
+        std::lock_guard<std::mutex> lk(coreMtx_);
+        settings_.hasX = true;
+        settings_.hasY = true;
+        settings_.x = targetX;
+        settings_.y = targetY;
+        if (vb.valid) {
+            settings_.visualBounds = vb;
+        }
+    }
+    if (!verifyMode_) scheduleSettingsSave(250);
+
+    // Atomic geometry transfer: RenderThread builds pixel buffer & posts WM_APP_COMMIT_RESIZE_FRAME to UI thread.
+    renderer_.setWindowCanvasTarget(newW, newH, static_cast<float>(dpi) / 96.0f, true, targetX, targetY);
 }
 
 void PetApplication::clampWindowToWorkArea(bool savePos) {
     if (!hwnd_) return;
+    renderer_.cancelPendingResizePosition();
+
     RECT rc{};
     if (!GetWindowRect(hwnd_, &rc)) return;
-    int w = std::max(1L, rc.right - rc.left);
-    int h = std::max(1L, rc.bottom - rc.top);
+    int hwndW = std::max(1L, rc.right - rc.left);
+    int hwndH = std::max(1L, rc.bottom - rc.top);
+    int curX = authRectValid_ ? authX_ : rc.left;
+    int curY = authRectValid_ ? authY_ : rc.top;
+    int w = authRectValid_ ? authW_ : hwndW;
+    int h = authRectValid_ ? authH_ : hwndH;
 
     RenderStatsSnapshot snap = renderer_.snapshotStats();
-    const VisualBounds& vb = snap.visualBounds;
+    VisualBounds vb = snap.visualBounds;
+    if (!vb.valid) {
+        std::lock_guard<std::mutex> lk(coreMtx_);
+        vb = settings_.visualBounds;
+    }
     float lFrac = vb.valid ? vb.left : 0.25f;
     float tFrac = vb.valid ? vb.top : 0.12f;
     float rFrac = vb.valid ? vb.right : 0.75f;
@@ -491,29 +698,34 @@ void PetApplication::clampWindowToWorkArea(bool savePos) {
     int visR = static_cast<int>(std::round(rFrac * w));
     int visB = static_cast<int>(std::round(bFrac * h));
 
-    POINT center{rc.left + (visL + visR) / 2, rc.top + (visT + visB) / 2};
+    POINT center{curX + (visL + visR) / 2, curY + (visT + visB) / 2};
     RECT wa = getWorkAreaForPointOrDefault(true, center, hwnd_);
+    POINT clamped = computeWorkAreaClampedOrigin(curX, curY, w, h, vb, wa);
 
-    int x = rc.left;
-    int y = rc.top;
-    if (x + visR > wa.right) x = wa.right - visR;
-    if (x + visL < wa.left) x = wa.left - visL;
-    if (y + visB > wa.bottom) y = wa.bottom - visB;
-    if (y + visT < wa.top) y = wa.top - visT;
+    updateAuthRect(clamped.x, clamped.y, w, h);
 
-    if (x != rc.left || y != rc.top) {
-        SetWindowPos(hwnd_, nullptr, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-    }
-    if (savePos) {
-        std::lock_guard<std::mutex> lk(coreMtx_);
-        settings_.hasX = true;
-        settings_.hasY = true;
-        settings_.x = x;
-        settings_.y = y;
-        if (vb.valid) {
-            settings_.visualBounds = vb;
+    if (w == hwndW && h == hwndH) {
+        if (clamped.x != rc.left || clamped.y != rc.top) {
+            SetWindowPos(hwnd_, nullptr, clamped.x, clamped.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         }
-        scheduleSettingsSave(250);
+    } else {
+        UINT dpi = GetDpiForWindow(hwnd_);
+        if (dpi == 0) dpi = 96;
+        renderer_.setWindowCanvasTarget(w, h, static_cast<float>(dpi) / 96.0f, true, clamped.x, clamped.y);
+    }
+
+    if (savePos) {
+        {
+            std::lock_guard<std::mutex> lk(coreMtx_);
+            settings_.hasX = true;
+            settings_.hasY = true;
+            settings_.x = clamped.x;
+            settings_.y = clamped.y;
+            if (vb.valid) {
+                settings_.visualBounds = vb;
+            }
+        }
+        if (!verifyMode_) scheduleSettingsSave(250);
     }
 }
 
@@ -580,11 +792,12 @@ void PetApplication::runZOrderCheckAndRepair(const char* trigger) {
 }
 
 void PetApplication::scheduleSettingsSave(DWORD delayMs) {
-    if (!hwnd_) return;
+    if (!hwnd_ || verifyMode_) return;
     SetTimer(hwnd_, kTimerSaveDebounce, delayMs, nullptr);
 }
 
 void PetApplication::flushSettingsSaveNow() {
+    if (verifyMode_) return;
     AppSettings copy = getSettingsCopy();
     config_.saveSettings(copy);
 }
@@ -672,6 +885,8 @@ AppSettings PetApplication::applySettingsPatch(const Json& patch) {
 }
 
 AppSettings PetApplication::recoverDisplayAndControls() {
+    resizeAnchor_.active = false;
+    renderer_.cancelPendingResizePosition();
     {
         std::lock_guard<std::mutex> lk(coreMtx_);
         settings_.opacity = 100;
@@ -682,12 +897,12 @@ AppSettings PetApplication::recoverDisplayAndControls() {
     applyOpacityAndAudioPause();
     applyClickThroughEffective();
     renderer_.setPaused(false);
-    if (hwnd_) ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
+    if (hwnd_ && !verifyMode_) ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
     clampWindowToWorkArea(true);
-    runZOrderCheckAndRepair("recover");
+    if (!verifyMode_) runZOrderCheckAndRepair("recover");
     AppSettings next = getSettingsCopy();
     flushSettingsSaveNow();
-    settingsHost_.notifyRemoteChanged(next);
+    if (!verifyMode_) settingsHost_.notifyRemoteChanged(next);
     showHintText("已恢复显示和操作", 1600);
     return next;
 }
@@ -711,7 +926,7 @@ HttpResponse PetApplication::handleHttp(const std::string& method, const std::st
         root["ok"] = true;
         root["app"] = "FatFishPet";
         root["pid"] = static_cast<int64_t>(GetCurrentProcessId());
-        root["version"] = "1.0.0-native";
+        root["version"] = "1.0.1-native";
         root["backend"] = "native-gpu-burst-avx2-ulw";
         root["dataDir"] = WideToUtf8(config_.dataDir());
         root["uptimeSec"] = static_cast<double>(NowEpochMs() - startEpochMs_) / 1000.0;
@@ -933,12 +1148,14 @@ LRESULT PetApplication::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                                 bool inside = (pt.x >= wrc.left && pt.x < wrc.right && pt.y >= wrc.top && pt.y < wrc.bottom);
                                 hoverInsideWindow_ = inside;
                                 if (inside && !settings_.clickThrough && !dragging_) {
-                                    float u = static_cast<float>(pt.x - wrc.left) / static_cast<float>(std::max(1L, wrc.right - wrc.left));
-                                    float v = static_cast<float>(pt.y - wrc.top) / static_cast<float>(std::max(1L, wrc.bottom - wrc.top));
-                                    renderer_.setCursorProbeNorm(true, u, v);
+                                    int rcW = static_cast<int>(std::max(1L, wrc.right - wrc.left));
+                                    int rcH = static_cast<int>(std::max(1L, wrc.bottom - wrc.top));
+                                    float u = static_cast<float>(pt.x - wrc.left) / static_cast<float>(rcW);
+                                    float v = static_cast<float>(pt.y - wrc.top) / static_cast<float>(rcH);
+                                    renderer_.setCursorProbeNorm(true, u, v, rcW, rcH);
                                     SetTimer(hwnd, kTimerHoverDecay, 120, nullptr);
                                 } else if (!inside) {
-                                    renderer_.setCursorProbeNorm(false, 0.5f, 0.5f);
+                                    renderer_.setCursorProbeNorm(false, 0.5f, 0.5f, 0, 0);
                                     if (!settings_.clickThrough && lastHoverAlpha_ != 0) {
                                         lastHoverAlpha_ = 0;
                                         applyClickThroughEffective();
@@ -989,6 +1206,16 @@ LRESULT PetApplication::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                             dragging_ = true;
                             pendingSingleClick_ = false;
                             KillTimer(hwnd, kTimerSingleClick);
+                            resizeAnchor_.active = false;
+                            renderer_.cancelPendingResizePosition();
+                            RECT curWrc{};
+                            if (GetWindowRect(hwnd, &curWrc)) {
+                                dragStartWin_ = POINT{curWrc.left, curWrc.top};
+                                dragDownScreen_ = pt;
+                                totDx = 0;
+                                totDy = 0;
+                                updateAuthRect(curWrc.left, curWrc.top, curWrc.right - curWrc.left, curWrc.bottom - curWrc.top);
+                            }
                         }
                     }
                     if (dragging_) {
@@ -996,6 +1223,10 @@ LRESULT PetApplication::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                         int ny = dragStartWin_.y + totDy;
                         // SWP_NOSIZE prevents DPI transition drift across mixed-DPI monitors!
                         SetWindowPos(hwnd, nullptr, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                        RECT postRc{};
+                        if (GetWindowRect(hwnd, &postRc)) {
+                            updateAuthRect(postRc.left, postRc.top, postRc.right - postRc.left, postRc.bottom - postRc.top);
+                        }
                         dragLastScreen_ = pt;
                     }
                 }
@@ -1008,7 +1239,17 @@ LRESULT PetApplication::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 bool wasDrag = dragging_;
                 lbuttonDown_ = false;
                 dragging_ = false;
-                if (wasDrag) clampWindowToWorkArea(true);
+                if (wasDrag) {
+                    resizeAnchor_.active = false;
+                    syncAuthRectFromHwnd();
+                    UINT dropDpi = GetDpiForWindow(hwnd);
+                    if (dropDpi != 0 && dropDpi != dragStartDpi_) {
+                        applyWindowSizeAndPosition(true, true, dropDpi);
+                        resizeAnchor_.active = false;
+                    } else {
+                        clampWindowToWorkArea(true);
+                    }
+                }
             }
             return 0;
         }
@@ -1021,19 +1262,26 @@ LRESULT PetApplication::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 dragging_ = false;
                 if (GetCapture() == hwnd) ReleaseCapture();
                 if (wasDrag) {
+                    resizeAnchor_.active = false;
+                    syncAuthRectFromHwnd();
                     POINT ptEnd{};
                     GetCursorPos(&ptEnd);
                     RECT wrcBefore{}, wrcAfter{};
                     GetWindowRect(hwnd, &wrcBefore);
                     UINT dropDpi = GetDpiForWindow(hwnd);
                     if (dropDpi != 0 && dropDpi != dragStartDpi_) {
-                        applyWindowSizeAndPosition(true, true);
+                        applyWindowSizeAndPosition(true, true, dropDpi);
+                        resizeAnchor_.active = false;
                     } else {
                         clampWindowToWorkArea(true);
                     }
-                    GetWindowRect(hwnd, &wrcAfter);
-                    int netDx = wrcAfter.left - dragStartWin_.x;
-                    int netDy = wrcAfter.top - dragStartWin_.y;
+                    int netDx = (authRectValid_ ? authX_ : wrcBefore.left) - dragStartWin_.x;
+                    int netDy = (authRectValid_ ? authY_ : wrcBefore.top) - dragStartWin_.y;
+                    if (netDx == 0 && netDy == 0) {
+                        GetWindowRect(hwnd, &wrcAfter);
+                        netDx = wrcAfter.left - dragStartWin_.x;
+                        netDy = wrcAfter.top - dragStartWin_.y;
+                    }
                     if (netDx == 0 && netDy == 0) {
                         netDx = ptEnd.x - dragDownScreen_.x;
                         netDy = ptEnd.y - dragDownScreen_.y;
@@ -1248,6 +1496,11 @@ LRESULT PetApplication::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             return 0;
         }
 
+        case WM_APP_COMMIT_RESIZE_FRAME: {
+            commitResizeFrameOnUiThread(static_cast<uint64_t>(wParam));
+            return 0;
+        }
+
         case WM_APP_RENDER_CLIP_FAILED: {
             std::vector<std::pair<std::string, std::string>> fails;
             {
@@ -1344,7 +1597,8 @@ LRESULT PetApplication::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         case WM_DPICHANGED: {
             renderer_.refreshDisplayTopology();
             if (!dragging_) {
-                applyWindowSizeAndPosition(true, true);
+                UINT newDpi = static_cast<UINT>(HIWORD(wParam));
+                applyWindowSizeAndPosition(true, true, newDpi);
             }
             return 0;
         }
@@ -1352,6 +1606,7 @@ LRESULT PetApplication::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         case WM_DISPLAYCHANGE: {
             renderer_.refreshDisplayTopology();
             if (!dragging_) {
+                resizeAnchor_.active = false;
                 clampWindowToWorkArea(true);
             }
             return 0;
@@ -1437,6 +1692,347 @@ LRESULT PetApplication::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
     }
 
     return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+int PetApplication::runResizeVerification(HINSTANCE hInst, const std::wstring& outReportPath) {
+    std::wstring repoRoot = GetRepoRootDirectory();
+    PakArchive pak;
+    std::string err;
+    if (!pak.load(repoRoot + L"\\assets\\fatfish.pak", err)) {
+        Json fail = Json::object();
+        fail["ok"] = false;
+        fail["error"] = "pak_load_failed: " + err;
+        std::string s = fail.dump(2);
+        WriteFileAtomic(outReportPath, s.data(), s.size());
+        return 2;
+    }
+
+    PetApplication app;
+    app.hInst_ = hInst;
+    app.verifyMode_ = true;
+    app.settings_ = AppSettings{};
+    app.settings_.size = 426;
+    app.settings_.opacity = 100;
+
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = PetApplication::wndProc;
+    wc.hInstance = hInst;
+    wc.lpszClassName = L"FatFishPetVerifyResizeWnd";
+    RegisterClassExW(&wc);
+
+    HDC hdc = GetDC(nullptr);
+    UINT dpi = hdc ? static_cast<UINT>(GetDeviceCaps(hdc, LOGPIXELSX)) : 96u;
+    if (hdc) ReleaseDC(nullptr, hdc);
+    if (dpi == 0) dpi = 96;
+
+    SIZE initSz = computeLogicalCanvasSize(426, dpi);
+    RECT wa = getWorkAreaForPointOrDefault(false, POINT{0, 0}, nullptr);
+    int initX = wa.left + std::max<int>(0, ((static_cast<int>(wa.right - wa.left) - initSz.cx) / 2));
+    int initY = wa.top + std::max<int>(0, ((static_cast<int>(wa.bottom - wa.top) - initSz.cy) / 2));
+
+    // Isolated WS_POPUP: WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, NEVER WS_VISIBLE!
+    app.hwnd_ = CreateWindowExW(
+        WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        wc.lpszClassName,
+        L"FatFishResizeVerify",
+        WS_POPUP,
+        initX, initY, initSz.cx, initSz.cy,
+        nullptr, nullptr, hInst, &app);
+    if (!app.hwnd_) {
+        UnregisterClassW(wc.lpszClassName, hInst);
+        return 3;
+    }
+    app.updateAuthRect(initX, initY, initSz.cx, initSz.cy);
+
+    RenderCallbacks rcb;
+    rcb.onResizeFrameReady = [&app](uint64_t seq) -> bool {
+        return app.hwnd_ && PostMessageW(app.hwnd_, WM_APP_COMMIT_RESIZE_FRAME, static_cast<WPARAM>(seq), 0) != FALSE;
+    };
+    if (!app.renderer_.start(app.hwnd_, &pak, std::move(rcb), err)) {
+        DestroyWindow(app.hwnd_);
+        UnregisterClassW(wc.lpszClassName, hInst);
+        return 4;
+    }
+    app.renderer_.setWindowCanvasTarget(initSz.cx, initSz.cy, static_cast<float>(dpi) / 96.0f, false, initX, initY);
+    app.renderer_.requestClip("原地左转奔跑", "manual", 1, true);
+
+    auto pumpForMs = [&](int ms, auto&& sampleFn) {
+        double endMs = NowMonotonicMs() + ms;
+        MSG msg{};
+        while (NowMonotonicMs() < endMs) {
+            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            sampleFn();
+            Sleep(1);
+        }
+    };
+    auto waitSettled = [&](int maxMs) {
+        double endMs = NowMonotonicMs() + maxMs;
+        MSG msg{};
+        while (NowMonotonicMs() < endMs) {
+            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            RenderStatsSnapshot st = app.renderer_.snapshotStats();
+            RECT rc{};
+            GetWindowRect(app.hwnd_, &rc);
+            if (st.targetGeomSeq > 0 && st.appliedGeomSeq == st.targetGeomSeq &&
+                (rc.right - rc.left) == app.authW_ && (rc.bottom - rc.top) == app.authH_) {
+                return true;
+            }
+            Sleep(2);
+        }
+        return false;
+    };
+
+    pumpForMs(250, []() {});
+    double origCenterX = static_cast<double>(initX) + kCanonicalStageCenterX * initSz.cx;
+    double origCenterY = static_cast<double>(initY) + kCanonicalStageCenterY * initSz.cy;
+
+    struct TupleRect { int x, y, w, h; uint64_t seq; };
+    std::mutex histMtx;
+    std::vector<TupleRect> history;
+    history.push_back(TupleRect{initX, initY, initSz.cx, initSz.cy, 1});
+
+    std::atomic<bool> zeroTorn{true};
+    std::string tornDetail;
+    std::atomic<int> samples{0};
+    std::atomic<bool> stopSampler{false};
+
+    auto recordAuthSnapshot = [&]() {
+        RenderStatsSnapshot st = app.renderer_.snapshotStats();
+        std::lock_guard<std::mutex> hlk(histMtx);
+        history.push_back(TupleRect{app.authX_, app.authY_, app.authW_, app.authH_, st.targetGeomSeq});
+    };
+    auto sampleCheck = [&]() {
+        RECT rc{};
+        if (!GetWindowRect(app.hwnd_, &rc)) return;
+        int w = rc.right - rc.left;
+        int h = rc.bottom - rc.top;
+        samples.fetch_add(1);
+        std::lock_guard<std::mutex> hlk(histMtx);
+        bool matched = false;
+        for (const auto& t : history) {
+            if (t.x == rc.left && t.y == rc.top && t.w == w && t.h == h) {
+                matched = true;
+                break;
+            }
+        }
+        if (!matched) {
+            zeroTorn.store(false);
+            if (tornDetail.empty()) {
+                tornDetail = "torn(" + std::to_string(rc.left) + "," + std::to_string(rc.top) + "," + std::to_string(w) + "," + std::to_string(h) + ")";
+            }
+        }
+    };
+
+    std::thread bgSampler([&]() {
+        while (!stopSampler.load()) {
+            sampleCheck();
+            Sleep(1);
+        }
+    });
+
+    // Test 1: High-frequency burst across wide size range with concurrent GetWindowRect sampling
+    const int burstSizes[] = {520, 610, 700, 880, 1100, 920, 640, 490, 320, 380, 560, 780, 960, 620, 460, 340, 426};
+    for (int sz : burstSizes) {
+        {
+            std::lock_guard<std::mutex> lk(app.coreMtx_);
+            app.settings_.size = sz;
+        }
+        app.applyWindowSizeAndPosition(true, true, dpi);
+        recordAuthSnapshot();
+        pumpForMs(8, sampleCheck);
+    }
+    bool burstSettled = waitSettled(2000);
+    // Test 1b: 0ms back-to-back rapid flood to stress staleResizeAborts & ABA
+    const int floodSizes[] = {550, 680, 820, 980, 740, 510, 630, 790, 426};
+    for (int sz : floodSizes) {
+        {
+            std::lock_guard<std::mutex> lk(app.coreMtx_);
+            app.settings_.size = sz;
+        }
+        app.applyWindowSizeAndPosition(true, true, dpi);
+        recordAuthSnapshot();
+    }
+    bool floodSettled = waitSettled(2000);
+    stopSampler.store(true);
+    if (bgSampler.joinable()) bgSampler.join();
+    sampleCheck();
+    RenderStatsSnapshot stBurst = app.renderer_.snapshotStats();
+    RECT rcAfterBurst{};
+    GetWindowRect(app.hwnd_, &rcAfterBurst);
+    int burstDriftX = std::abs(rcAfterBurst.left - initX);
+    int burstDriftY = std::abs(rcAfterBurst.top - initY);
+    bool burstPass = burstSettled && floodSettled && zeroTorn.load() && samples.load() >= 15 &&
+                     burstDriftX <= 1 && burstDriftY <= 1 && (rcAfterBurst.right - rcAfterBurst.left) == initSz.cx;
+
+    // Test 2: Extreme sizes 96 -> 440 -> 2048 -> 440 -> 96
+    bool extremePass = true;
+    const int extSizes[] = {96, 440, 2048, 440, 96};
+    for (int sz : extSizes) {
+        {
+            std::lock_guard<std::mutex> lk(app.coreMtx_);
+            app.settings_.size = sz;
+        }
+        app.applyWindowSizeAndPosition(true, true, dpi);
+        SIZE expSz = computeLogicalCanvasSize(sz, dpi);
+        bool okS = waitSettled(2500);
+        RECT rcS{};
+        GetWindowRect(app.hwnd_, &rcS);
+        if (!okS || (rcS.right - rcS.left) != expSz.cx || (rcS.bottom - rcS.top) != expSz.cy) {
+            extremePass = false;
+        }
+    }
+    // Return to 426 cleanly
+    {
+        std::lock_guard<std::mutex> lk(app.coreMtx_);
+        app.settings_.size = 426;
+    }
+    app.applyWindowSizeAndPosition(true, true, dpi);
+    waitSettled(2000);
+
+    // Test 3: Opacity == 0% resize & recover
+    {
+        std::lock_guard<std::mutex> lk(app.coreMtx_);
+        app.settings_.opacity = 0;
+    }
+    app.applyOpacityAndAudioPause();
+    pumpForMs(60, []() {});
+    {
+        std::lock_guard<std::mutex> lk(app.coreMtx_);
+        app.settings_.size = 720;
+    }
+    app.applyWindowSizeAndPosition(true, true, dpi);
+    bool zeroOpSettled = waitSettled(2000);
+    RECT rcZero{};
+    GetWindowRect(app.hwnd_, &rcZero);
+    SIZE exp720 = computeLogicalCanvasSize(720, dpi);
+    bool zeroOpPass = zeroOpSettled && (rcZero.right - rcZero.left) == exp720.cx && (rcZero.bottom - rcZero.top) == exp720.cy;
+    app.recoverDisplayAndControls();
+    waitSettled(2000);
+
+    // Test 4: Bottom-right edge clamp rebound + micro-jitter (<6 DIP) vs real drag (>=6 DIP) + recoverDisplayAndControls reset
+    app.resizeAnchor_.active = false;
+    {
+        std::lock_guard<std::mutex> lk(app.coreMtx_);
+        app.settings_.size = 426;
+    }
+    SIZE sz426 = computeLogicalCanvasSize(426, dpi);
+    int edgeX = wa.right - static_cast<int>(std::round(0.76 * sz426.cx));
+    int edgeY = wa.bottom - static_cast<int>(std::round(0.95 * sz426.cy));
+    SetWindowPos(app.hwnd_, nullptr, edgeX, edgeY, sz426.cx, sz426.cy, SWP_NOZORDER | SWP_NOACTIVATE);
+    app.updateAuthRect(edgeX, edgeY, sz426.cx, sz426.cy);
+    app.renderer_.setWindowCanvasTarget(sz426.cx, sz426.cy, static_cast<float>(dpi) / 96.0f, true, edgeX, edgeY);
+    waitSettled(1500);
+
+    {
+        std::lock_guard<std::mutex> lk(app.coreMtx_);
+        app.settings_.size = 800;
+    }
+    app.applyWindowSizeAndPosition(true, true, dpi);
+    waitSettled(2000);
+    RECT rc800{};
+    GetWindowRect(app.hwnd_, &rc800);
+    bool clampedPushedLeftTop = (rc800.left < edgeX && rc800.top < edgeY);
+
+    // Micro-jitter (< 6 DIP): does NOT reset resizeAnchor_, so shrink rebounds to original (edgeX, edgeY).
+    bool microAnchorStillActive = app.resizeAnchor_.active;
+    {
+        std::lock_guard<std::mutex> lk(app.coreMtx_);
+        app.settings_.size = 426;
+    }
+    app.applyWindowSizeAndPosition(true, true, dpi);
+    waitSettled(2000);
+    RECT rcRebound{};
+    GetWindowRect(app.hwnd_, &rcRebound);
+    bool reboundPass = clampedPushedLeftTop && microAnchorStillActive &&
+                       std::abs(rcRebound.left - edgeX) <= 1 && std::abs(rcRebound.top - edgeY) <= 1;
+
+    // Real drag transition (>= 6 DIP): resets resizeAnchor_ & cancels pending pos; subsequent resize anchors at dragged location
+    int draggedX = edgeX - 80;
+    int draggedY = edgeY - 60;
+    app.resizeAnchor_.active = false;
+    app.renderer_.cancelPendingResizePosition();
+    SetWindowPos(app.hwnd_, nullptr, draggedX, draggedY, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    app.updateAuthRect(draggedX, draggedY, sz426.cx, sz426.cy);
+    {
+        std::lock_guard<std::mutex> lk(app.coreMtx_);
+        app.settings_.size = 560;
+    }
+    app.applyWindowSizeAndPosition(true, true, dpi);
+    waitSettled(2000);
+    {
+        std::lock_guard<std::mutex> lk(app.coreMtx_);
+        app.settings_.size = 426;
+    }
+    app.applyWindowSizeAndPosition(true, true, dpi);
+    waitSettled(2000);
+    RECT rcAfterDrag{};
+    GetWindowRect(app.hwnd_, &rcAfterDrag);
+    bool dragResetPass = std::abs(rcAfterDrag.left - draggedX) <= 1 && std::abs(rcAfterDrag.top - draggedY) <= 1;
+
+    // Recover reset test: edge-clamped 800 -> recoverDisplayAndControls() -> 426 centers on clamped 800 instead of pre-recover anchor
+    app.resizeAnchor_.active = false;
+    SetWindowPos(app.hwnd_, nullptr, edgeX, edgeY, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    app.updateAuthRect(edgeX, edgeY, sz426.cx, sz426.cy);
+    {
+        std::lock_guard<std::mutex> lk(app.coreMtx_);
+        app.settings_.size = 800;
+    }
+    app.applyWindowSizeAndPosition(true, true, dpi);
+    waitSettled(2000);
+    RECT rcPreRecover{};
+    GetWindowRect(app.hwnd_, &rcPreRecover);
+    app.recoverDisplayAndControls();
+    waitSettled(2000);
+    {
+        std::lock_guard<std::mutex> lk(app.coreMtx_);
+        app.settings_.size = 426;
+    }
+    app.applyWindowSizeAndPosition(true, true, dpi);
+    waitSettled(2000);
+    RECT rcPostRecover{};
+    GetWindowRect(app.hwnd_, &rcPostRecover);
+    double expPostRecCx = static_cast<double>(rcPreRecover.left) + kCanonicalStageCenterX * (rcPreRecover.right - rcPreRecover.left);
+    double actPostRecCx = static_cast<double>(rcPostRecover.left) + kCanonicalStageCenterX * (rcPostRecover.right - rcPostRecover.left);
+    bool recoverResetPass = std::abs(expPostRecCx - actPostRecCx) <= 2.0 && rcPostRecover.left < edgeX;
+
+    // Clean stop stress check
+    app.renderer_.stop();
+    app.releaseUiCommitDib();
+    DestroyWindow(app.hwnd_);
+    app.hwnd_ = nullptr;
+    UnregisterClassW(wc.lpszClassName, hInst);
+
+    bool allOk = burstPass && extremePass && zeroOpPass && reboundPass && dragResetPass && recoverResetPass;
+    Json rep = Json::object();
+    rep["ok"] = allOk;
+    rep["dpi"] = static_cast<int64_t>(dpi);
+    rep["samples"] = static_cast<int64_t>(samples.load());
+    rep["zeroTorn"] = zeroTorn.load();
+    rep["tornDetail"] = tornDetail;
+    rep["staleResizeAborts"] = static_cast<int64_t>(stBurst.staleResizeAborts);
+    rep["burstSettled"] = burstSettled;
+    rep["floodSettled"] = floodSettled;
+    rep["burstDriftX"] = static_cast<int64_t>(burstDriftX);
+    rep["burstDriftY"] = static_cast<int64_t>(burstDriftY);
+    rep["burstPass"] = burstPass;
+    rep["extremePass"] = extremePass;
+    rep["zeroOpPass"] = zeroOpPass;
+    rep["clampedPushedLeftTop"] = clampedPushedLeftTop;
+    rep["reboundPass"] = reboundPass;
+    rep["dragResetPass"] = dragResetPass;
+    rep["recoverResetPass"] = recoverResetPass;
+    rep["origCenterX"] = origCenterX;
+    rep["origCenterY"] = origCenterY;
+    std::string outJson = rep.dump(2);
+    WriteFileAtomic(outReportPath, outJson.data(), outJson.size());
+    return allOk ? 0 : 1;
 }
 
 }  // namespace ff

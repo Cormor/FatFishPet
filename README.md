@@ -18,7 +18,7 @@
 
 ## 快速上手（终用户推荐）
 
-1. 前往 [GitHub Releases](https://github.com/Cormor/FatFishPet/releases) 下载 **`FatFishPet-v1.0.0-win-x64.zip`** 并解压到任意英文或中文目录；
+1. 前往 [GitHub Releases](https://github.com/Cormor/FatFishPet/releases) 下载 **`FatFishPet-v1.0.1-win-x64.zip`** 并解压到任意英文或中文目录；
 2. 双击 `Start.vbs`（或 `Start.cmd`）启动大肥鱼，系统托盘出现小鲸鱼图标；
 3. 右键角色或托盘图标即可喂饭、摸头、点播动作、调节尺寸透明度，或复制本机 HTTP 接入配置（重复运行 `Start.vbs` 或加 `--settings` 可直接打开设置窗）。
 
@@ -55,6 +55,7 @@ tools\build_native.bat
 
 ```bat
 runtime\FatFishPet.exe --verify-render .\verify_out
+runtime\FatFishPet.exe --verify-resize .\verify_resize.json
 ```
 
 ## 文档索引

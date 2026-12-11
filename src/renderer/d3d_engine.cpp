@@ -1045,6 +1045,30 @@ struct D3DEngine::Impl {
     bool cursorInside = false;
     float cursorCanvasU = 0.5f;
     float cursorCanvasV = 0.5f;
+    int cursorProbeW = 0;
+    int cursorProbeH = 0;
+
+    uint64_t targetGeomSeq = 1;
+    uint64_t appliedGeomSeq = 1;
+    uint64_t awaitingUiCommitSeq = 0;
+    bool pendingPosValid = false;
+    int pendingPosX = 0;
+    int pendingPosY = 0;
+    bool sharpReopenPending = false;
+    bool showingResizePreview = false;
+    int64_t lastTargetChangeMs = 0;
+    uint64_t staleResizeAborts = 0;
+    uint32_t uiCommitFailStreak = 0;
+    bool needsFullDrawOnUnlock = false;
+
+    std::vector<uint32_t> sharpSourceBgra;
+    int sharpSourceW = 0;
+    int sharpSourceH = 0;
+    const ClipInfo* sharpSourceClip = nullptr;
+
+    mutable std::mutex uiCommitMtx;
+    bool hasPendingUiCommit = false;
+    UiCommitFrame pendingUiCommit;
 
     struct ClipRequest {
         bool pending = false;
@@ -1218,9 +1242,50 @@ struct D3DEngine::Impl {
     void captureMorphSnapshotFromCurrent(uint32_t slotIdx);
     void updateHintSurface(const std::string& textUtf8, float alphaFade);
     double queryWindowRefreshHz() const;
+    bool composeActiveClipIntoUlw(bool advancing, bool allowCacheBuild, RECT& drawRectWinOut, uint32_t& outK0, float& outTPhase, int& outRx0, int& outRy0, int& outRw, int& outRh, bool& outIsPairStatic, double userRate, bool redMotion);
+    void renderAndPostGeomCommit(uint64_t capturedSeq, int capW, int capH, bool capHasPos, int capX, int capY, int capOpPct, bool capLocked, double userRate, bool redMotion);
     void renderLoop();
     void renderFrameAndPresent(bool advancing);
 };
+
+static void resampleBgraPremult(const uint32_t* src, int sw, int sh, uint32_t* dst, int dw, int dh) {
+    if (!src || !dst || sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return;
+    if (sw == dw && sh == dh) {
+        memcpy(dst, src, static_cast<size_t>(dw) * dh * 4);
+        return;
+    }
+    const float sxScale = static_cast<float>(sw) / static_cast<float>(dw);
+    const float syScale = static_cast<float>(sh) / static_cast<float>(dh);
+    for (int y = 0; y < dh; ++y) {
+        float fy = (static_cast<float>(y) + 0.5f) * syScale - 0.5f;
+        int y0 = std::clamp(static_cast<int>(std::floor(fy)), 0, sh - 1);
+        int y1 = std::min(y0 + 1, sh - 1);
+        int wy1 = static_cast<int>(std::clamp(std::lround((fy - static_cast<float>(y0)) * 256.0f), 0L, 256L));
+        int wy0 = 256 - wy1;
+        const uint32_t* r0 = src + y0 * sw;
+        const uint32_t* r1 = src + y1 * sw;
+        uint32_t* dr = dst + y * dw;
+        for (int x = 0; x < dw; ++x) {
+            float fx = (static_cast<float>(x) + 0.5f) * sxScale - 0.5f;
+            int x0 = std::clamp(static_cast<int>(std::floor(fx)), 0, sw - 1);
+            int x1 = std::min(x0 + 1, sw - 1);
+            int wx1 = static_cast<int>(std::clamp(std::lround((fx - static_cast<float>(x0)) * 256.0f), 0L, 256L));
+            int wx0 = 256 - wx1;
+
+            int w00 = (wx0 * wy0 + 128) >> 8;
+            int w10 = (wx1 * wy0 + 128) >> 8;
+            int w01 = (wx0 * wy1 + 128) >> 8;
+            int w11 = std::max(0, 256 - w00 - w10 - w01);
+
+            uint32_t c00 = r0[x0], c10 = r0[x1], c01 = r1[x0], c11 = r1[x1];
+            uint32_t b = (((c00 & 0xFFu) * w00 + (c10 & 0xFFu) * w10 + (c01 & 0xFFu) * w01 + (c11 & 0xFFu) * w11 + 128u) >> 8);
+            uint32_t g = ((((c00 >> 8) & 0xFFu) * w00 + ((c10 >> 8) & 0xFFu) * w10 + ((c01 >> 8) & 0xFFu) * w01 + ((c11 >> 8) & 0xFFu) * w11 + 128u) >> 8);
+            uint32_t r = ((((c00 >> 16) & 0xFFu) * w00 + ((c10 >> 16) & 0xFFu) * w10 + ((c01 >> 16) & 0xFFu) * w01 + ((c11 >> 16) & 0xFFu) * w11 + 128u) >> 8);
+            uint32_t a = ((((c00 >> 24) & 0xFFu) * w00 + ((c10 >> 24) & 0xFFu) * w10 + ((c01 >> 24) & 0xFFu) * w01 + ((c11 >> 24) & 0xFFu) * w11 + 128u) >> 8);
+            dr[x] = (std::min(255u, a) << 24) | (std::min(255u, r) << 16) | (std::min(255u, g) << 8) | std::min(255u, b);
+        }
+    }
+}
 
 double D3DEngine::Impl::queryWindowRefreshHz() const {
     if (!hwnd) return 60.0;
@@ -1367,7 +1432,7 @@ bool D3DEngine::Impl::initGraphics(std::string& errOut) {
     {
         std::lock_guard<std::mutex> lk(stateMtx);
         initW = std::max(64, targetWidthPx);
-        initH = std::max(64, targetHeightPx);
+        initH = std::max(48, targetHeightPx);
     }
     if (!ensureUlwDibSize(initW, initH)) {
         errOut = "Create ULW DIBSurface failed";
@@ -1379,7 +1444,7 @@ bool D3DEngine::Impl::initGraphics(std::string& errOut) {
 
 bool D3DEngine::Impl::ensureUlwDibSize(int w, int h) {
     w = std::max(64, w);
-    h = std::max(64, h);
+    h = std::max(48, h);
     if (ulwDibBmp && w == ulwW && h == ulwH) return true;
 
     if (!ulwScreenDc) ulwScreenDc = GetDC(nullptr);
@@ -1515,7 +1580,7 @@ bool D3DEngine::Impl::ensureGpuRoiTarget(int rw, int rh) {
 }
 
 D3DEngine::Impl::CpuClipEntry* D3DEngine::Impl::findOrCreateCpuCache(const ClipInfo* clip, int w, int h) {
-    if (!clip || w < 64 || h < 64) return nullptr;
+    if (!clip || w < 64 || h < 48) return nullptr;
     if (w != lastCacheWinW || h != lastCacheWinH) {
         cpuCache.clear();
         activeCpuEntry = nullptr;
@@ -2760,12 +2825,16 @@ bool D3DEngine::Impl::openClipOnRenderThread(const ClipInfo* clip, int gen, cons
         uint32_t tgtKf = std::min<uint32_t>(savedKf, clip->keyframeCount - 1u);
         for (uint32_t k = 1; k <= tgtKf; ++k) {
             if (k + 1 < clip->keyframeCount) {
-                if (!decodeKeyframeIntoSlot(k)) break;
+                const bool needK = (!activeCpuEntry || k >= activeCpuEntry->kfs.size() || !activeCpuEntry->kfs[k].hasRgba);
+                if (needK && !decodeKeyframeIntoSlot(k)) break;
                 if (!decodeKeyframeIntoSlot(k + 1)) break;
                 const PakKeyframeDisk* m = pak->keyframe(clip->firstKeyframeIdx + k);
                 computeOpticalFlowForPair(k, k + 1, m && (m->flowFlags & kFlowStaticPair));
             }
             currKf = k;
+        }
+        if (activeCpuEntry && tgtKf < activeCpuEntry->kfs.size() && !activeCpuEntry->kfs[tgtKf].hasRgba) {
+            decodeKeyframeIntoSlot(tgtKf);
         }
         clipTimeSec = std::clamp(savedTimeSec, 0.0, static_cast<double>(clip->durationSec));
     }
@@ -2863,27 +2932,12 @@ void D3DEngine::Impl::updateHintSurface(const std::string& textUtf8, float alpha
     lastStaticClip = nullptr;
 }
 
-void D3DEngine::Impl::renderFrameAndPresent(bool advancing) {
-    if (!activeClip || !hwnd) return;
-
-    int targetW = 440, targetH = 248, opPct = 100;
-    double userRate = 1.0;
-    bool redMotion = false, cInside = false;
-    float cU = 0.5f, cV = 0.5f;
-    {
-        std::lock_guard<std::mutex> lk(stateMtx);
-        targetW = targetWidthPx;
-        targetH = targetHeightPx;
-        opPct = opacityPct;
-        userRate = playbackRate;
-        redMotion = reducedMotion;
-        cInside = cursorInside;
-        cU = cursorCanvasU;
-        cV = cursorCanvasV;
-    }
-
-    if (!ensureUlwDibSize(targetW, targetH)) return;
-    if (!activeCpuEntry || activeCpuEntry->clip != activeClip || activeCpuEntry->winW != ulwW || activeCpuEntry->winH != ulwH) {
+bool D3DEngine::Impl::composeActiveClipIntoUlw(
+    bool /*advancing*/, bool allowCacheBuild, RECT& drawRectWin, uint32_t& outK0,
+    float& outTPhase, int& outRx0, int& outRy0, int& outRw, int& outRh,
+    bool& outIsPairStatic, double /*userRate*/, bool redMotion) {
+    if (!activeClip || !hwnd || !ulwBits) return false;
+    if (allowCacheBuild && (!activeCpuEntry || activeCpuEntry->clip != activeClip || activeCpuEntry->winW != ulwW || activeCpuEntry->winH != ulwH)) {
         activeCpuEntry = findOrCreateCpuCache(activeClip, ulwW, ulwH);
         if (!activeCpuEntry || currKf >= activeCpuEntry->kfs.size() || !activeCpuEntry->kfs[currKf].hasRgba) {
             openClipOnRenderThread(activeClip, activeGen, activeSource, false, true);
@@ -2892,7 +2946,6 @@ void D3DEngine::Impl::renderFrameAndPresent(bool advancing) {
     if (displayDirty.exchange(false)) {
         refreshHz = queryWindowRefreshHz();
     }
-    double drawT0Us = NowMonotonicMs() * 1000.0;
 
     uint32_t k0 = currKf;
     uint32_t k1 = std::min<uint32_t>(currKf + 1u, activeClip->keyframeCount > 0 ? activeClip->keyframeCount - 1u : 0u);
@@ -2904,7 +2957,10 @@ void D3DEngine::Impl::renderFrameAndPresent(bool advancing) {
     float tPhase = (k1 > k0) ? std::clamp(static_cast<float>((clipTimeSec - t0) / span), 0.0f, 1.0f) : 0.0f;
     if (redMotion) tPhase = (tPhase < 0.5f) ? 0.0f : 1.0f;
 
-    if (!activeCpuEntry || k0 >= activeCpuEntry->kfs.size() || !activeCpuEntry->kfs[k0].hasRgba) return;
+    if (!activeCpuEntry || activeCpuEntry->clip != activeClip || activeCpuEntry->winW != ulwW || activeCpuEntry->winH != ulwH ||
+        k0 >= activeCpuEntry->kfs.size() || !activeCpuEntry->kfs[k0].hasRgba) {
+        return false;
+    }
     const CpuKfData& ck0 = activeCpuEntry->kfs[k0];
     const CpuKfData& ck1 = (k1 < activeCpuEntry->kfs.size() && activeCpuEntry->kfs[k1].hasRgba) ? activeCpuEntry->kfs[k1] : ck0;
 
@@ -2926,7 +2982,7 @@ void D3DEngine::Impl::renderFrameAndPresent(bool advancing) {
         curHintRect = RECT{hx0, hy0, hx1, hy1};
     }
 
-    RECT drawRectWin{};
+    drawRectWin = RECT{};
     if (!hasRenderedOnce) {
         memset(ulwBits, 0, static_cast<size_t>(ulwW) * ulwH * 4);
         drawRectWin = RECT{0, 0, ulwW, ulwH};
@@ -2984,7 +3040,6 @@ void D3DEngine::Impl::renderFrameAndPresent(bool advancing) {
     const uint32_t* p1 = ck1.bgra.data();
     const int16_t* flowPtr = (!isPairStatic && ck0.hasFlow && !ck0.tileFlow.empty()) ? ck0.tileFlow.data() : nullptr;
 
-    // Step 1: Clear any canvas region inside drawRectWin outside current ROI (for clip changes / morph settle)
     for (int y = drawRectWin.top; y < drawRectWin.bottom; ++y) {
         uint32_t* dstRow = ulwBits + y * ulwW;
         if (y < ry0 || y >= ry0 + rh) {
@@ -3000,7 +3055,6 @@ void D3DEngine::Impl::renderFrameAndPresent(bool advancing) {
         }
     }
 
-    // Step 2: Render ROI slice inside drawRectWin via AVX2 contiguous tile optical-flow warp
     int rWinX0 = std::max(rx0, static_cast<int>(drawRectWin.left));
     int rWinY0 = std::max(ry0, static_cast<int>(drawRectWin.top));
     int rWinX1 = std::min(rx0 + rw, static_cast<int>(drawRectWin.right));
@@ -3028,7 +3082,6 @@ void D3DEngine::Impl::renderFrameAndPresent(bool advancing) {
         drawRectWin.right = std::max(drawRectWin.right, static_cast<LONG>(rx0 + relX1));
     }
 
-    // Step 3: Cross-clip morph blend over drawRectWin when active
     if (morphActive && morphWinW == ulwW && morphWinH == ulwH && !morphFullCanvas.empty()) {
         float mNorm = static_cast<float>(std::clamp(morphElapsedSec / std::max(0.001, morphDurationSec), 0.0, 1.0));
         float smoothM = mNorm * mNorm * (3.0f - 2.0f * mNorm);
@@ -3042,7 +3095,6 @@ void D3DEngine::Impl::renderFrameAndPresent(bool advancing) {
         }
     }
 
-    // Step 4: Composite cached Direct2D Hint Pill in RAM over freshly redrawn base (prevents alpha stacking!)
     if (haveHintNow) {
         int hx0 = curHintRect.left, hy0 = curHintRect.top, hx1 = curHintRect.right, hy1 = curHintRect.bottom;
         for (int y = hy0; y < hy1; ++y) {
@@ -3074,8 +3126,154 @@ void D3DEngine::Impl::renderFrameAndPresent(bool advancing) {
     }
     hintClearedDirty = false;
 
-    // Zero-cost instant pixel-accurate hover alpha lookup straight from live DIBSection!
-    if (cInside) {
+    outK0 = k0;
+    outTPhase = tPhase;
+    outRx0 = rx0;
+    outRy0 = ry0;
+    outRw = rw;
+    outRh = rh;
+    outIsPairStatic = isPairStatic;
+    prevDrawnT256 = t256;
+    return true;
+}
+
+void D3DEngine::Impl::renderAndPostGeomCommit(
+    uint64_t capturedSeq, int capW, int capH, bool capHasPos, int capX, int capY,
+    int capOpPct, bool capLocked, double userRate, bool redMotion) {
+    if (!hwnd) return;
+    const bool sizeChanged = (capW != ulwW || capH != ulwH || !ulwBits);
+    if (sizeChanged && !showingResizePreview && hasRenderedOnce && ulwBits && ulwW > 0 && ulwH > 0) {
+        sharpSourceW = ulwW;
+        sharpSourceH = ulwH;
+        sharpSourceClip = activeClip;
+        sharpSourceBgra.assign(ulwBits, ulwBits + static_cast<size_t>(ulwW) * ulwH);
+    }
+    if (!ensureUlwDibSize(capW, capH)) return;
+
+    uint32_t k0 = currKf;
+    float tPhase = 0.0f;
+    int rx0 = 0, ry0 = 0, rw = ulwW, rh = ulwH;
+    bool isPairStatic = true;
+
+    if (capOpPct <= 0) {
+        memset(ulwBits, 0, static_cast<size_t>(capW) * capH * 4);
+        if (sizeChanged) {
+            showingResizePreview = true;
+            sharpReopenPending = true;
+        }
+        lastStaticClip = nullptr;
+    } else if (capLocked) {
+        if (sizeChanged && !sharpSourceBgra.empty() && sharpSourceW > 0 && sharpSourceH > 0) {
+            resampleBgraPremult(sharpSourceBgra.data(), sharpSourceW, sharpSourceH, ulwBits, capW, capH);
+            showingResizePreview = true;
+            sharpReopenPending = true;
+            hasRenderedOnce = true;
+        } else if (sizeChanged) {
+            memset(ulwBits, 0, static_cast<size_t>(capW) * capH * 4);
+        }
+        needsFullDrawOnUnlock = true;
+    } else if (sizeChanged && sharpSourceClip == activeClip && !sharpSourceBgra.empty() && sharpSourceW > 0 && sharpSourceH > 0) {
+        resampleBgraPremult(sharpSourceBgra.data(), sharpSourceW, sharpSourceH, ulwBits, capW, capH);
+        showingResizePreview = true;
+        sharpReopenPending = true;
+        hasRenderedOnce = true;
+        lastStaticClip = nullptr;
+    } else if (!activeCpuEntry || activeCpuEntry->clip != activeClip || activeCpuEntry->winW != capW || activeCpuEntry->winH != capH) {
+        RECT dummy{};
+        if (composeActiveClipIntoUlw(false, true, dummy, k0, tPhase, rx0, ry0, rw, rh, isPairStatic, userRate, redMotion)) {
+            showingResizePreview = false;
+            sharpReopenPending = false;
+            hasRenderedOnce = true;
+        } else {
+            memset(ulwBits, 0, static_cast<size_t>(capW) * capH * 4);
+        }
+    } else {
+        RECT dummy{};
+        composeActiveClipIntoUlw(false, false, dummy, k0, tPhase, rx0, ry0, rw, rh, isPairStatic, userRate, redMotion);
+        showingResizePreview = false;
+        sharpReopenPending = false;
+        hasRenderedOnce = true;
+    }
+
+    UiCommitFrame frame;
+    frame.seq = capturedSeq;
+    frame.widthPx = capW;
+    frame.heightPx = capH;
+    frame.hasPos = capHasPos;
+    frame.dstX = capX;
+    frame.dstY = capY;
+    frame.opacityPct = capOpPct;
+    frame.bgra.assign(ulwBits, ulwBits + static_cast<size_t>(capW) * capH);
+
+    {
+        std::lock_guard<std::mutex> lk(stateMtx);
+        if (targetGeomSeq != capturedSeq) {
+            ++staleResizeAborts;
+            return;
+        }
+        awaitingUiCommitSeq = capturedSeq;
+    }
+    {
+        std::lock_guard<std::mutex> ulk(uiCommitMtx);
+        pendingUiCommit = std::move(frame);
+        hasPendingUiCommit = true;
+    }
+
+    bool posted = (callbacks.onResizeFrameReady && callbacks.onResizeFrameReady(capturedSeq));
+    if (!posted) {
+        {
+            std::lock_guard<std::mutex> ulk(uiCommitMtx);
+            if (pendingUiCommit.seq == capturedSeq) hasPendingUiCommit = false;
+        }
+        std::lock_guard<std::mutex> lk(stateMtx);
+        if (awaitingUiCommitSeq == capturedSeq) awaitingUiCommitSeq = 0;
+        if (!IsWindow(hwnd)) appliedGeomSeq = std::max(appliedGeomSeq, capturedSeq);
+    }
+}
+
+void D3DEngine::Impl::renderFrameAndPresent(bool advancing) {
+    if (!activeClip || !hwnd) return;
+
+    int opPct = 100;
+    double userRate = 1.0;
+    bool redMotion = false, cInside = false;
+    float cU = 0.5f, cV = 0.5f;
+    int probeW = 0, probeH = 0;
+    uint64_t curTargetSeq = 0, curAppliedSeq = 0, curAwaitSeq = 0;
+    int curTargetW = ulwW, curTargetH = ulwH;
+    {
+        std::lock_guard<std::mutex> lk(stateMtx);
+        curTargetSeq = targetGeomSeq;
+        curAppliedSeq = appliedGeomSeq;
+        curAwaitSeq = awaitingUiCommitSeq;
+        curTargetW = targetWidthPx;
+        curTargetH = targetHeightPx;
+        opPct = opacityPct;
+        userRate = playbackRate;
+        redMotion = reducedMotion;
+        cInside = cursorInside;
+        cU = cursorCanvasU;
+        cV = cursorCanvasV;
+        probeW = cursorProbeW;
+        probeH = cursorProbeH;
+    }
+
+    // Never issue a background ULW while a UI-thread geometry commit is pending or dimensions disagree!
+    if (curTargetSeq != curAppliedSeq || curAwaitSeq != 0 || curTargetW != ulwW || curTargetH != ulwH) {
+        return;
+    }
+
+    double drawT0Us = NowMonotonicMs() * 1000.0;
+    RECT drawRectWin{};
+    uint32_t k0 = currKf;
+    float tPhase = 0.0f;
+    int rx0 = 0, ry0 = 0, rw = ulwW, rh = ulwH;
+    bool isPairStatic = false;
+    if (!composeActiveClipIntoUlw(advancing, true, drawRectWin, k0, tPhase, rx0, ry0, rw, rh, isPairStatic, userRate, redMotion)) {
+        return;
+    }
+
+    if (cInside && probeW == ulwW && probeH == ulwH) {
         int px = std::clamp(static_cast<int>(std::lround(cU * ulwW)), 0, ulwW - 1);
         int py = std::clamp(static_cast<int>(std::lround(cV * ulwH)), 0, ulwH - 1);
         uint8_t aByte = static_cast<uint8_t>((ulwBits[py * ulwW + px] >> 24) & 0xFFu);
@@ -3096,7 +3294,7 @@ void D3DEngine::Impl::renderFrameAndPresent(bool advancing) {
     UPDATELAYEREDWINDOWINFO ulwi{};
     ulwi.cbSize = sizeof(ulwi);
     ulwi.hdcDst = ulwScreenDc;
-    ulwi.pptDst = nullptr;  // Never races window drag/SetWindowPos position!
+    ulwi.pptDst = nullptr;  // Never touches window position during normal frames!
     ulwi.psize = &winSz;
     ulwi.hdcSrc = ulwMemDc;
     ulwi.pptSrc = &ptSrc;
@@ -3105,19 +3303,31 @@ void D3DEngine::Impl::renderFrameAndPresent(bool advancing) {
     ulwi.prcDirty = (drawRectWin.right > drawRectWin.left && drawRectWin.bottom > drawRectWin.top &&
                      !(drawRectWin.left == 0 && drawRectWin.top == 0 && drawRectWin.right == ulwW && drawRectWin.bottom == ulwH))
                     ? &drawRectWin : nullptr;
-    UpdateLayeredWindowIndirect(hwnd, &ulwi);
+    BOOL ulwOk = UpdateLayeredWindowIndirect(hwnd, &ulwi);
     double presUs = std::max(0.0, NowMonotonicMs() * 1000.0 - presentT0Us);
     ewmaPresentUs = (ewmaPresentUs <= 0.0) ? presUs : (ewmaPresentUs * 0.92 + presUs * 0.08);
 
+    if (!ulwOk) {
+        if (callbacks.onEdgeLog) {
+            Json d = Json::object();
+            d["err"] = static_cast<int64_t>(GetLastError());
+            d["w"] = ulwW;
+            d["h"] = ulwH;
+            callbacks.onEdgeLog("ulw-present-failed", d);
+        }
+        return;
+    }
+
     hasRenderedOnce = true;
+    showingResizePreview = false;
     prevDrawnClip = activeClip;
     prevDrawnGen = activeGen;
     prevDrawnKf = k0;
-    prevDrawnT256 = t256;
     lastDrawnOpPct = opPct;
-    if (!isPairStatic && ck0.hasFlow && ck0.dirtyRel.right > ck0.dirtyRel.left) {
-        prevPairDirtyWin = RECT{rx0 + ck0.dirtyRel.left, ry0 + ck0.dirtyRel.top,
-                                rx0 + ck0.dirtyRel.right, ry0 + ck0.dirtyRel.bottom};
+    if (activeCpuEntry && !isPairStatic && k0 < activeCpuEntry->kfs.size() && activeCpuEntry->kfs[k0].hasFlow &&
+        activeCpuEntry->kfs[k0].dirtyRel.right > activeCpuEntry->kfs[k0].dirtyRel.left) {
+        prevPairDirtyWin = RECT{rx0 + activeCpuEntry->kfs[k0].dirtyRel.left, ry0 + activeCpuEntry->kfs[k0].dirtyRel.top,
+                                rx0 + activeCpuEntry->kfs[k0].dirtyRel.right, ry0 + activeCpuEntry->kfs[k0].dirtyRel.bottom};
     } else {
         prevPairDirtyWin = RECT{0, 0, 0, 0};
     }
@@ -3135,6 +3345,13 @@ void D3DEngine::Impl::renderFrameAndPresent(bool advancing) {
     }
 
     VisualBounds vb = pak->interpolateBounds(*activeClip, static_cast<uint16_t>(k0), tPhase);
+    uint64_t tSeqSnap = 0, aSeqSnap = 0, abortSnap = 0;
+    {
+        std::lock_guard<std::mutex> lk(stateMtx);
+        tSeqSnap = targetGeomSeq;
+        aSeqSnap = appliedGeomSeq;
+        abortSnap = staleResizeAborts;
+    }
     {
         std::lock_guard<std::mutex> lk(statsMtx);
         stats.currentKeyframe = currKf;
@@ -3156,6 +3373,11 @@ void D3DEngine::Impl::renderFrameAndPresent(bool advancing) {
         stats.roiW = rw;
         stats.roiH = rh;
         stats.staticSkips = staticSkips;
+        stats.targetGeomSeq = tSeqSnap;
+        stats.appliedGeomSeq = aSeqSnap;
+        stats.staleResizeAborts = abortSnap;
+        stats.ulwWidth = ulwW;
+        stats.ulwHeight = ulwH;
         if (advancing) ++stats.presentedFrames;
     }
 }
@@ -3177,17 +3399,32 @@ void D3DEngine::Impl::renderLoop() {
     uint64_t calmVBlankPhase = 0;
 
     while (!stopFlag.load()) {
-        bool isPaused = false, isLocked = false;
+        bool isPaused = false, isLocked = false, redMotion = false;
         int opPct = 100;
         double userRate = 1.0;
+        uint64_t curTargetSeq = 0, curAppliedSeq = 0, curAwaitSeq = 0;
+        int curW = 440, curH = 248;
+        bool curHasPos = false;
+        int curDstX = 0, curDstY = 0;
+        int64_t lastChangeMs = 0;
         ClipRequest reqCopy;
         HintRequest hintCopy;
         {
             std::lock_guard<std::mutex> lk(stateMtx);
             isPaused = paused;
             isLocked = sessionLocked;
+            redMotion = reducedMotion;
             opPct = opacityPct;
             userRate = playbackRate;
+            curTargetSeq = targetGeomSeq;
+            curAppliedSeq = appliedGeomSeq;
+            curAwaitSeq = awaitingUiCommitSeq;
+            curW = targetWidthPx;
+            curH = targetHeightPx;
+            curHasPos = pendingPosValid;
+            curDstX = pendingPosX;
+            curDstY = pendingPosY;
+            lastChangeMs = lastTargetChangeMs;
             if (nextReq.pending) {
                 reqCopy = std::move(nextReq);
                 nextReq.pending = false;
@@ -3224,6 +3461,8 @@ void D3DEngine::Impl::renderLoop() {
         if (reqCopy.pending && pak) {
             const ClipInfo* target = pak->findClip(reqCopy.clipId);
             if (target) {
+                showingResizePreview = false;
+                sharpReopenPending = false;
                 openClipOnRenderThread(target, reqCopy.generation, reqCopy.source, !reqCopy.manualRestart);
                 renderedWhilePaused = false;
                 lastTickSec = NowMonotonicSec();
@@ -3234,7 +3473,46 @@ void D3DEngine::Impl::renderLoop() {
             openClipOnRenderThread(fallback, 1, "automatic", false);
         }
 
+        const bool geomDirty = (curTargetSeq != curAppliedSeq || curW != ulwW || curH != ulwH);
+        if (curAwaitSeq != 0 && curAwaitSeq != curAppliedSeq) {
+            WaitForSingleObject(wakeEvent, 30);
+            lastTickSec = NowMonotonicSec();
+            continue;
+        }
+        if (geomDirty) {
+            renderAndPostGeomCommit(curTargetSeq, curW, curH, curHasPos, curDstX, curDstY, opPct, isLocked, userRate, redMotion);
+            renderedWhilePaused = false;
+            lastTickSec = NowMonotonicSec();
+            continue;
+        }
+
         int64_t nowMs = static_cast<int64_t>(NowMonotonicMs());
+        if (sharpReopenPending && !isLocked && opPct > 0) {
+            int64_t sinceChange = nowMs - lastChangeMs;
+            if (sinceChange < 120) {
+                DWORD remMs = static_cast<DWORD>(std::clamp<int64_t>(120 - sinceChange, 5, 35));
+                WaitForSingleObject(wakeEvent, remMs);
+                lastTickSec = NowMonotonicSec();
+                continue;
+            }
+            sharpReopenPending = false;
+            showingResizePreview = false;
+            if (activeClip && (!activeCpuEntry || activeCpuEntry->winW != ulwW || activeCpuEntry->winH != ulwH)) {
+                openClipOnRenderThread(activeClip, activeGen, activeSource, false, true);
+            }
+            hasRenderedOnce = false;
+            renderedWhilePaused = false;
+            lastStaticClip = nullptr;
+            renderFrameAndPresent(false);
+            lastTickSec = NowMonotonicSec();
+            continue;
+        }
+        if (!isLocked && opPct > 0 && needsFullDrawOnUnlock) {
+            needsFullDrawOnUnlock = false;
+            renderedWhilePaused = false;
+            lastStaticClip = nullptr;
+            hasRenderedOnce = false;
+        }
         if (hintCopy.dirty) {
             if (!hintCopy.textUtf8.empty() && activeHintEndMs > nowMs) {
                 updateHintSurface(hintCopy.textUtf8, 1.0f);
@@ -3258,7 +3536,7 @@ void D3DEngine::Impl::renderLoop() {
         }
 
         if (isPaused) {
-            if (!renderedWhilePaused || reqCopy.pending || hintClearedDirty || lastDrawnOpPct != opPct) {
+            if (!renderedWhilePaused || reqCopy.pending || hintClearedDirty || lastDrawnOpPct != opPct || sharpReopenPending) {
                 renderFrameAndPresent(false);
                 renderedWhilePaused = true;
             }
@@ -3271,18 +3549,12 @@ void D3DEngine::Impl::renderLoop() {
         }
         renderedWhilePaused = false;
 
-        int curW = 0, curH = 0;
-        {
-            std::lock_guard<std::mutex> lk(stateMtx);
-            curW = targetWidthPx;
-            curH = targetHeightPx;
-        }
         const PakKeyframeDisk* curMetaWait = (activeClip && currKf < activeClip->keyframeCount)
             ? pak->keyframe(activeClip->firstKeyframeIdx + currKf) : nullptr;
         bool cacheStatic = (activeCpuEntry && currKf < activeCpuEntry->kfs.size() &&
                             activeCpuEntry->kfs[currKf].hasFlow &&
                             activeCpuEntry->kfs[currKf].dirtyRel.right <= activeCpuEntry->kfs[currKf].dirtyRel.left);
-        bool staticReadySkip = (activeClip && !morphActive && !hintClearedDirty &&
+        bool staticReadySkip = (!sharpReopenPending && activeClip && !morphActive && !hintClearedDirty &&
                                 ((curMetaWait && (curMetaWait->flowFlags & kFlowStaticPair) != 0u) || cacheStatic) &&
                                 lastStaticClip == activeClip && lastStaticGen == activeGen &&
                                 lastStaticKf == currKf && lastStaticOp == opPct &&
@@ -3351,8 +3623,13 @@ void D3DEngine::Impl::renderLoop() {
 
         double nowSec = NowMonotonicSec();
         double minFramePeriod = 0.90 / std::max(60.0, refreshHz);
+        bool wokenForGeom = false;
+        {
+            std::lock_guard<std::mutex> lk(stateMtx);
+            wokenForGeom = (targetGeomSeq != appliedGeomSeq || targetWidthPx != ulwW || targetHeightPx != ulwH);
+        }
         if (hasRenderedOnce && prevDrawnClip == activeClip && !morphActive && !hintClearedDirty &&
-            (nowSec - lastTickSec) < minFramePeriod) {
+            !wokenForGeom && !sharpReopenPending && (nowSec - lastTickSec) < minFramePeriod) {
             continue;
         }
         double dt = std::clamp(nowSec - lastTickSec, 0.0, 0.12);
@@ -3424,7 +3701,7 @@ void D3DEngine::Impl::renderLoop() {
         }
 
         if (activeClip && activeCpuEntry && activeCpuEntry->allCached && !clipRestarted &&
-            currKf == oldKfWait && !morphActive && !hintVisible && !hintClearedDirty &&
+            !sharpReopenPending && currKf == oldKfWait && !morphActive && !hintVisible && !hintClearedDirty &&
             prevDrawnClip == activeClip) {
             const PakKeyframeDisk* curM = (currKf < activeClip->keyframeCount)
                 ? pak->keyframe(activeClip->firstKeyframeIdx + currKf) : nullptr;
@@ -3464,6 +3741,13 @@ bool D3DEngine::start(HWND hwnd, const PakArchive* pak, RenderCallbacks cb, std:
     impl_->hwnd = hwnd;
     impl_->pak = pak;
     impl_->callbacks = std::move(cb);
+    RECT rcInit{};
+    if (GetWindowRect(hwnd, &rcInit)) {
+        impl_->targetWidthPx = std::max<int>(64, rcInit.right - rcInit.left);
+        impl_->targetHeightPx = std::max<int>(48, rcInit.bottom - rcInit.top);
+    }
+    impl_->targetGeomSeq = 1;
+    impl_->appliedGeomSeq = 1;
     impl_->wakeEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     impl_->renderThread = std::thread([this]() { impl_->renderLoop(); });
     return true;
@@ -3480,12 +3764,71 @@ void D3DEngine::stop() {
 }
 
 void D3DEngine::setWindowCanvasSize(int widthPx, int heightPx, float dpiScale) {
+    setWindowCanvasTarget(widthPx, heightPx, dpiScale, false, 0, 0);
+}
+
+void D3DEngine::setWindowCanvasTarget(int widthPx, int heightPx, float dpiScale, bool hasTargetPos, int dstX, int dstY) {
+    if (!impl_) return;
+    int w = std::max(64, widthPx);
+    int h = std::max(48, heightPx);
+    {
+        std::lock_guard<std::mutex> lk(impl_->stateMtx);
+        bool changed = (w != impl_->targetWidthPx || h != impl_->targetHeightPx ||
+                        (hasTargetPos && (!impl_->pendingPosValid || dstX != impl_->pendingPosX || dstY != impl_->pendingPosY)));
+        impl_->dpiScale = dpiScale;
+        if (changed) {
+            ++impl_->targetGeomSeq;
+            impl_->targetWidthPx = w;
+            impl_->targetHeightPx = h;
+            impl_->pendingPosValid = hasTargetPos;
+            impl_->pendingPosX = dstX;
+            impl_->pendingPosY = dstY;
+            impl_->lastTargetChangeMs = static_cast<int64_t>(NowMonotonicMs());
+            impl_->uiCommitFailStreak = 0;
+        }
+    }
+    SetEvent(impl_->wakeEvent);
+}
+
+void D3DEngine::cancelPendingResizePosition() {
+    if (!impl_) return;
+    bool wake = false;
+    {
+        std::lock_guard<std::mutex> lk(impl_->stateMtx);
+        if (impl_->pendingPosValid) {
+            impl_->pendingPosValid = false;
+            ++impl_->targetGeomSeq;
+            wake = true;
+        }
+    }
+    if (wake) SetEvent(impl_->wakeEvent);
+}
+
+bool D3DEngine::takePendingUiCommit(uint64_t seq, UiCommitFrame& outFrame) {
+    if (!impl_) return false;
+    std::lock_guard<std::mutex> ulk(impl_->uiCommitMtx);
+    if (!impl_->hasPendingUiCommit || impl_->pendingUiCommit.seq != seq) return false;
+    outFrame = std::move(impl_->pendingUiCommit);
+    impl_->hasPendingUiCommit = false;
+    return true;
+}
+
+void D3DEngine::ackUiGeomCommit(uint64_t seq, bool applied) {
     if (!impl_) return;
     {
         std::lock_guard<std::mutex> lk(impl_->stateMtx);
-        impl_->targetWidthPx = std::max(64, widthPx);
-        impl_->targetHeightPx = std::max(64, heightPx);
-        impl_->dpiScale = dpiScale;
+        if (seq >= impl_->appliedGeomSeq) {
+            if (applied) {
+                impl_->appliedGeomSeq = seq;
+                impl_->uiCommitFailStreak = 0;
+            } else {
+                ++impl_->uiCommitFailStreak;
+                if (!IsWindow(impl_->hwnd) || impl_->uiCommitFailStreak >= 3) {
+                    impl_->appliedGeomSeq = std::max(impl_->appliedGeomSeq, seq);
+                }
+            }
+        }
+        if (impl_->awaitingUiCommitSeq == seq) impl_->awaitingUiCommitSeq = 0;
     }
     SetEvent(impl_->wakeEvent);
 }
@@ -3529,12 +3872,14 @@ void D3DEngine::setReducedMotion(bool reduced) {
     impl_->reducedMotion = reduced;
 }
 
-void D3DEngine::setCursorProbeNorm(bool inside, float canvasU, float canvasV) {
+void D3DEngine::setCursorProbeNorm(bool inside, float canvasU, float canvasV, int probeW, int probeH) {
     if (!impl_) return;
     std::lock_guard<std::mutex> lk(impl_->stateMtx);
     impl_->cursorInside = inside;
     impl_->cursorCanvasU = canvasU;
     impl_->cursorCanvasV = canvasV;
+    impl_->cursorProbeW = probeW;
+    impl_->cursorProbeH = probeH;
 }
 
 void D3DEngine::showHint(const std::string& textUtf8, int durationMs) {
@@ -3569,8 +3914,18 @@ void D3DEngine::refreshDisplayTopology() {
 
 RenderStatsSnapshot D3DEngine::snapshotStats() const {
     if (!impl_) return RenderStatsSnapshot{};
-    std::lock_guard<std::mutex> lk(impl_->statsMtx);
-    return impl_->stats;
+    RenderStatsSnapshot out;
+    {
+        std::lock_guard<std::mutex> lk(impl_->statsMtx);
+        out = impl_->stats;
+    }
+    {
+        std::lock_guard<std::mutex> slk(impl_->stateMtx);
+        out.targetGeomSeq = impl_->targetGeomSeq;
+        out.appliedGeomSeq = impl_->appliedGeomSeq;
+        out.staleResizeAborts = impl_->staleResizeAborts;
+    }
+    return out;
 }
 
 namespace {
