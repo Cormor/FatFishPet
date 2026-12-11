@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>大肥鱼 · 外观与操作</title>
+  <link rel="stylesheet" href="vendor/lixing-components/tokens.css">
+  <link rel="stylesheet" href="vendor/lixing-components/components.css">
+  <link rel="stylesheet" href="settings.css">
+  <script src="vendor/lixing-components/components.js" defer></script>
+  <script src="settings.js" defer></script>
+</head>
+<body>
+  <main class="settings-content">
+    <header class="settings-heading">
+      <h1>外观与操作</h1>
+      <p>调整会在桌宠上预览，并自动保存。</p>
+    </header>
+    <form id="settings-form" novalidate>
+      <fieldset id="settings-fields" disabled>
+        <legend class="visually-hidden">桌宠外观与鼠标操作</legend>
+        <section class="setting-group setting-group--pointer">
+          <button class="lx-button lx-switch" id="click-through" type="button" role="switch" aria-checked="false" aria-describedby="click-through-hint">
+            <span class="lx-switch__track" aria-hidden="true"></span>
+            <span>整鱼点击穿透</span>
+          </button>
+          <p class="lx-field__hint" id="click-through-hint">鼠标可操作下方窗口，可从托盘关闭</p>
+        </section>
+        <section class="setting-group setting-group--pointer">
+          <button class="lx-button lx-switch" id="audio-enabled" type="button" role="switch" aria-checked="true" aria-describedby="audio-enabled-hint">
+            <span class="lx-switch__track" aria-hidden="true"></span>
+            <span>随系统播放声音进入说话动画</span>
+          </button>
+          <p class="lx-field__hint" id="audio-enabled-hint">通过本机共享输出音量检测陪伴节奏，关闭时立即停止音频监听</p>
+        </section>
+        <section class="setting-group setting-group--pointer">
+          <button class="lx-button lx-switch" id="launch-startup" type="button" role="switch" aria-checked="false" aria-describedby="launch-startup-hint">
+            <span class="lx-switch__track" aria-hidden="true"></span>
+            <span>登录时启动</span>
+          </button>
+          <p class="lx-field__hint" id="launch-startup-hint">在当前 Windows 用户登录时自动以无窗口方式启动大肥鱼</p>
+        </section>
+        <section class="setting-group lx-field" aria-labelledby="opacity-label">
+          <label id="opacity-label" for="opacity-range">不透明度</label>
+          <p class="lx-field__hint" id="opacity-hint">0% 时桌宠不可见，可从托盘恢复。</p>
+          <div class="value-controls">
+            <input class="lx-range" id="opacity-range" type="range" min="0" max="100" step="1" value="100" aria-describedby="opacity-hint">
+            <div class="number-control">
+              <label class="visually-hidden" for="opacity-number">不透明度百分比</label>
+              <input class="lx-input" id="opacity-number" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" value="100" aria-describedby="opacity-hint opacity-error">
+              <span class="value-unit" aria-hidden="true">%</span>
+            </div>
+          </div>
+          <div class="range-limits" aria-hidden="true"><span>0%</span><span>100%</span></div>
+          <output class="visually-hidden" id="opacity-output" for="opacity-range opacity-number" aria-live="off">100%</output>
+          <p class="lx-field__error field-error" id="opacity-error" aria-live="polite"></p>
+        </section>
+        <section class="setting-group lx-field" aria-labelledby="size-label">
+          <label id="size-label" for="size-range">大小</label>
+          <p class="lx-field__hint" id="size-hint">桌宠画布宽度，画面等比例缩放。</p>
+          <div class="value-controls">
+            <input class="lx-range" id="size-range" type="range" min="96" max="2048" step="1" value="640" aria-describedby="size-hint">
+            <div class="number-control">
+              <label class="visually-hidden" for="size-number">桌宠画布宽度，像素</label>
+              <input class="lx-input" id="size-number" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" value="640" aria-describedby="size-hint size-error">
+              <span class="value-unit" aria-hidden="true">px</span>
+            </div>
+          </div>
+          <div class="range-limits" aria-hidden="true"><span>96 px</span><span>2048 px</span></div>
+          <output class="visually-hidden" id="size-output" for="size-range size-number" aria-live="off">640 px</output>
+          <p class="lx-field__error field-error" id="size-error" aria-live="polite"></p>
+        </section>
+        <section class="setting-group lx-field" aria-labelledby="playbackRate-label">
+          <label id="playbackRate-label" for="playbackRate-range">整体速度</label>
+          <p class="lx-field__hint" id="playbackRate-hint">1.00× 为逐动作校正后的标准节奏；调整后当前动作接着播放。</p>
+          <div class="value-controls">
+            <input class="lx-range" id="playbackRate-range" type="range" min="0.5" max="2" step="0.05" value="1" aria-describedby="playbackRate-hint">
+            <div class="number-control">
+              <label class="visually-hidden" for="playbackRate-number">整体速度，倍</label>
+              <input class="lx-input" id="playbackRate-number" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" value="1" aria-describedby="playbackRate-hint playbackRate-error">
+              <span class="value-unit" aria-hidden="true">×</span>
+            </div>
+          </div>
+          <div class="range-limits" aria-hidden="true"><span>0.50×</span><span>2.00×</span></div>
+          <output class="visually-hidden" id="playbackRate-output" for="playbackRate-range playbackRate-number" aria-live="off">1.00×</output>
+          <p class="lx-field__error field-error" id="playbackRate-error" aria-live="polite"></p>
+          <button class="lx-button" id="source-speed" type="button">标准节奏 1×</button>
+        </section>
+      </fieldset>
+    </form>
+  </main>
+  <footer class="settings-footer">
+    <p id="save-status" class="save-status" role="status">正在读取设置…</p>
+    <div class="footer-actions">
+      <button class="lx-button" id="recover" type="button" disabled>恢复可操作</button>
+      <button class="lx-button lx-button--primary" id="done" type="button">完成</button>
+    </div>
+  </footer>
+</body>
+</html>

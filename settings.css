@@ -1,0 +1,31 @@
+/* 本页的分组、数值排列和固定操作栏。控件样式由随仓 LixingComponents 0.3.0 组件包提供。 */
+* { box-sizing: border-box; }
+html, body { block-size: 100%; }
+body { display: flex; flex-direction: column; min-inline-size: 0; overflow: hidden; }
+p, h1 { margin: 0; }
+.settings-content { flex: 1; min-block-size: 0; overflow-y: auto; padding: var(--space-6); scrollbar-gutter: stable; }
+.settings-heading { margin-block-end: var(--space-6); }
+.settings-heading h1 { margin-block-end: var(--space-2); font-size: var(--text-xl); line-height: var(--line-tight); font-weight: 650; }
+.settings-heading p { color: var(--text-muted); font-size: var(--text-sm); line-height: var(--line-normal); }
+fieldset { min-inline-size: 0; margin: 0; padding: 0; border: 0; }
+.setting-group { min-inline-size: 0; padding-block: var(--space-4); border-block-start: 1px solid var(--border); }
+.setting-group--pointer { display: grid; justify-items: start; gap: var(--space-1); padding-block-start: 0; padding-block-end: var(--space-5); border-block-start: 0; }
+.setting-group > label { font-weight: 600; }
+.value-controls { display: grid; grid-template-columns: minmax(0,1fr) 112px; align-items: center; gap: var(--space-4); }
+.number-control { position: relative; min-inline-size: 0; }
+.number-control .lx-input { padding-inline-end: var(--space-10); text-align: end; font-variant-numeric: tabular-nums; }
+.value-unit { position: absolute; inset-inline-end: calc(1px + var(--lx-field-pad-inline)); inset-block-start: 50%; transform: translateY(-50%); color: var(--text-muted); font-size: var(--text-sm); pointer-events: none; }
+.range-limits { display: flex; justify-content: space-between; margin-inline-end: calc(112px + var(--space-4)); color: var(--text-muted); font-size: var(--text-sm); }
+.field-error { min-block-size: 1.5em; line-height: var(--line-normal); }
+.settings-footer { flex: none; padding: var(--space-4) var(--space-6) var(--space-5); border-block-start: 1px solid var(--border); background: var(--surface); }
+.save-status { min-block-size: 1.5em; margin-block-end: var(--space-3); color: var(--text-muted); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.save-status[data-error="true"] { color: var(--danger); }
+.footer-actions { display: flex; justify-content: space-between; align-items: center; gap: var(--space-3); }
+.footer-actions .lx-button { flex: none; }
+.visually-hidden { position: absolute; inline-size: 1px; block-size: 1px; margin: -1px; padding: 0; border: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@media (max-width: 400px) {
+  .settings-content { padding: var(--space-4); }
+  .settings-footer { padding-inline: var(--space-4); }
+  .value-controls { grid-template-columns: minmax(0,1fr) 100px; gap: var(--space-3); }
+  .range-limits { margin-inline-end: calc(100px + var(--space-3)); }
+}

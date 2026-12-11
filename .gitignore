@@ -1,0 +1,11 @@
+build/
+/runtime/*.exe
+/runtime/*.pdb
+/assets/fatfish.pak
+__pycache__/
+*.pyc
+/.cache/
+*.obj
+*.res
+*.new.exe
+*.tmp

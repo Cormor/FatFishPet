@@ -1,0 +1,445 @@
+{
+  "version": 1,
+  "network": false,
+  "thresholds": {
+    "mouseIdleMs": 10000,
+    "longIdleMs": 90000,
+    "shakeWindowMs": 1800,
+    "shakeStrokeDip": 85,
+    "shakeReversals": 3,
+    "gestureCooldownMs": 15000,
+    "cpuBusyPercent": 75,
+    "gpuBusyPercent": 80,
+    "gpuHotC": 78,
+    "memoryPressurePercent": 90
+  },
+  "events": {
+    "mouse-idle": "哈欠连天",
+    "mouse-long-idle": "原地小憩沉眠",
+    "mouse-return": [
+      "超大伸懒腰",
+      "女仆屈膝礼仪",
+      "东张西望"
+    ],
+    "mouse-shake": "小幅度原地360度旋转展示",
+    "move-left": [
+      "原地左转奔跑",
+      "被鼠标拖拽悬空反馈"
+    ],
+    "move-right": [
+      "螃蟹走路",
+      "被鼠标拖拽悬空反馈"
+    ],
+    "move-vertical": [
+      "原地漂浮踏步",
+      "被鼠标拖拽悬空反馈"
+    ],
+    "system-busy": "摇扇纳凉",
+    "memory-pressure": "原地重力下蹲压缩",
+    "battery-low": "工作状态-垂头叹气冒汗",
+    "power-connected": [
+      "工作状态-雀跃庆祝",
+      "点击回应-开心跃动",
+      "原地跳跃抓碎头顶物品"
+    ],
+    "system-resume": "打瞌睡被惊醒",
+    "clipboard-changed": "轻快记录",
+    "app-background": "工作状态-原地踱步张望",
+    "sudden-sound": "被吓一跳",
+    "display-added": [
+      "点击回应-元气挥手",
+      "女仆屈膝礼仪",
+      "点击回应-开心跃动"
+    ],
+    "display-removed": [
+      "原地敲击桌面互动",
+      "工作状态-原地踱步张望"
+    ],
+    "audio-output-changed": [
+      "吹笛子",
+      "小提琴演奏",
+      "悠闲哼歌"
+    ],
+    "power-disconnected": "用鲸鱼尾巴拍打地面"
+  },
+  "states": {
+    "idle": [
+      "待机呼吸休闲"
+    ],
+    "listening": [
+      "东张西望",
+      "轻快记录",
+      "工作状态-思考冒泡"
+    ],
+    "thinking": [
+      "工作状态-思考冒泡",
+      "深度思考碎碎念",
+      "写代码",
+      "原地专心玩魔方"
+    ],
+    "speaking": [
+      "碎碎念-对屏碎碎念",
+      "碎碎念-擦桌碎碎念",
+      "碎碎念-发呆碎碎念"
+    ],
+    "happy": [
+      "工作状态-雀跃庆祝",
+      "吹气球",
+      "点击回应-开心跃动",
+      "蓝鲸现世"
+    ],
+    "error": [
+      "工作状态-垂头叹气冒汗",
+      "点击回应-害羞惊讶",
+      "工作状态-原地踱步张望"
+    ]
+  },
+  "programs": [
+    {
+      "kind": "coding",
+      "names": [
+        "code",
+        "code - insiders",
+        "devenv",
+        "idea64",
+        "pycharm64",
+        "webstorm64",
+        "rider64",
+        "studio64",
+        "cursor",
+        "trae"
+      ],
+      "clips": [
+        "写代码",
+        "工作状态-忙碌点按",
+        "原地专心玩魔方"
+      ]
+    },
+    {
+      "kind": "terminal",
+      "names": [
+        "windowsterminal",
+        "powershell",
+        "pwsh",
+        "cmd",
+        "wezterm-gui",
+        "alacritty",
+        "deepseek",
+        "codex"
+      ],
+      "clips": [
+        "工作状态-忙碌点按",
+        "写代码"
+      ]
+    },
+    {
+      "kind": "chatgpt",
+      "names": [
+        "chatgpt"
+      ],
+      "clips": [
+        "吃Token",
+        "工作状态-思考冒泡"
+      ]
+    },
+    {
+      "kind": "files",
+      "names": [
+        "explorer",
+        "totalcmd64",
+        "totalcmd",
+        "7zfm",
+        "7zg",
+        "winrar"
+      ],
+      "clips": [
+        "工作状态-清点归档",
+        "轻快记录"
+      ]
+    },
+    {
+      "kind": "writing",
+      "names": [
+        "winword",
+        "excel",
+        "powerpnt",
+        "notepad",
+        "notepad++",
+        "obsidian",
+        "typora",
+        "onenote"
+      ],
+      "clips": [
+        "轻快记录",
+        "工作状态-清点归档"
+      ]
+    },
+    {
+      "kind": "media",
+      "names": [
+        "spotify",
+        "cloudmusic",
+        "qqmusic",
+        "music.ui",
+        "vlc",
+        "potplayermini64",
+        "mpv",
+        "foobar2000"
+      ],
+      "clips": [
+        "悠闲哼歌",
+        "小提琴演奏",
+        "轻快摇摆舞",
+        "吹笛子"
+      ]
+    },
+    {
+      "kind": "game",
+      "names": [
+        "iracingsim64dx11",
+        "acs",
+        "acc",
+        "assettocorsaevo",
+        "acr",
+        "f1_25",
+        "f1_26",
+        "forzahorizon5",
+        "forzamotorsport",
+        "bf6",
+        "cs2",
+        "valorant-win64-shipping",
+        "eldenring",
+        "cyberpunk2077",
+        "blackmythwukong",
+        "genshinimpact",
+        "starrail",
+        "zenlesszonezero"
+      ],
+      "clips": [
+        "玩游戏气急败坏",
+        "原地蹲下玩玩具汽车"
+      ]
+    },
+    {
+      "kind": "browser",
+      "names": [
+        "msedge",
+        "chrome",
+        "firefox",
+        "brave",
+        "opera"
+      ],
+      "clips": [
+        "东张西望",
+        "原地专心玩魔方"
+      ]
+    },
+    {
+      "kind": "art",
+      "names": [
+        "photoshop",
+        "illustrator",
+        "figma",
+        "blender",
+        "krita",
+        "mspaint",
+        "paintdotnet"
+      ],
+      "clips": [
+        "整体换装试色",
+        "凭空生花",
+        "照镜子"
+      ]
+    }
+  ],
+  "lunar": [
+    {
+      "month": 1,
+      "day": 1,
+      "label": "春节",
+      "clips": [
+        "收红包",
+        "舞狮头",
+        "放烟花",
+        "吃饺子",
+        "写福字",
+        "吃年糕"
+      ]
+    },
+    {
+      "month": 1,
+      "day": 15,
+      "label": "元宵",
+      "clips": [
+        "吃汤圆",
+        "放孔明灯"
+      ]
+    },
+    {
+      "month": 5,
+      "day": 5,
+      "label": "端午",
+      "clips": [
+        "吃粽子"
+      ]
+    },
+    {
+      "month": 7,
+      "day": 7,
+      "label": "七夕",
+      "clips": [
+        "穿针乞巧"
+      ]
+    },
+    {
+      "month": 7,
+      "day": 15,
+      "label": "中元",
+      "clips": [
+        "放河灯"
+      ]
+    },
+    {
+      "month": 8,
+      "day": 15,
+      "label": "中秋",
+      "clips": [
+        "中秋赏月吃月饼"
+      ]
+    },
+    {
+      "month": 9,
+      "day": 9,
+      "label": "重阳",
+      "clips": [
+        "吃重阳糕",
+        "插茱萸赏菊"
+      ]
+    },
+    {
+      "month": 12,
+      "day": 8,
+      "label": "腊八",
+      "clips": [
+        "吃腊八粥"
+      ]
+    },
+    {
+      "month": 12,
+      "day": 23,
+      "label": "小年",
+      "clips": [
+        "吃饺子",
+        "写福字"
+      ]
+    },
+    {
+      "month": 12,
+      "day": 24,
+      "label": "小年",
+      "clips": [
+        "吃饺子",
+        "吃年糕"
+      ]
+    }
+  ],
+  "solar": [
+    {
+      "month": 4,
+      "days": [
+        4,
+        5
+      ],
+      "label": "清明前后",
+      "clips": [
+        "吃青团",
+        "放风筝"
+      ]
+    },
+    {
+      "month": 10,
+      "days": [
+        31
+      ],
+      "label": "万圣节",
+      "clips": [
+        "讨糖南瓜灯",
+        "萌化小幽灵"
+      ]
+    },
+    {
+      "month": 12,
+      "days": [
+        24,
+        25
+      ],
+      "label": "圣诞",
+      "clips": [
+        "装点圣诞树",
+        "拆礼物"
+      ]
+    }
+  ],
+  "quiet": [
+    "待机呼吸休闲",
+    "待机呼吸休闲",
+    "待机呼吸休闲",
+    "悠闲哼歌",
+    "原地专心玩魔方",
+    "撸猫",
+    "三球抛接",
+    "下五子棋",
+    "扑克魔术",
+    "变鸽子",
+    "可爱宅舞",
+    "优雅女仆舞",
+    "抽陀螺",
+    "荡秋千",
+    "踢毽子",
+    "骑木马",
+    "动物环绕",
+    "蝴蝶蜜蜂环绕头顶开花",
+    "鲸鱼吐泡泡特效",
+    "偷吃零食被抓住",
+    "大口吃零食",
+    "吹气球",
+    "女仆屈膝礼仪",
+    "原地跳跃抓碎头顶物品",
+    "蓝鲸现世"
+  ],
+  "notes": [
+    "节目与游戏动作是陪伴表达，不代表检测到胜负、任务成功或失败。",
+    "仅按进程基本名分类，不读取标题、文档、聊天内容。",
+    "天气不联网；GPU/CPU忙与GPU温度不等于室外温度。",
+    "余额六段可在 Agent 思考时随机表演；睡眠三段沿睡眠控制；拖动悬空反馈在松手后入队，不打断当前动画。"
+  ],
+  "thinkingVariation": {
+    "probability": 0.15,
+    "clips": [
+      "余额-分文不剩",
+      "余额-数金皱眉",
+      "余额-袋空如洗",
+      "余额-金袋叮当",
+      "余额-钱袋如常",
+      "余额-钱袋满溢"
+    ]
+  },
+  "meals": {
+    "breakfast": [
+      "吃早餐",
+      "晨间刷牙",
+      "是啊，吃什么"
+    ],
+    "lunch": [
+      "吃午餐",
+      "是啊，吃什么",
+      "吃长寿面"
+    ],
+    "dinner": [
+      "吃晚餐",
+      "吃大闸蟹",
+      "吃长寿面",
+      "是啊，吃什么"
+    ]
+  }
+}

@@ -1,0 +1,6 @@
+torch>=2.3.0
+numpy>=1.26.0
+# Optional asset-container rebuild prerequisites (not needed to build or run FatFishPet.exe):
+# 1. PyTorch with CUDA support (build_compact_pak.py requires an NVIDIA CUDA GPU)
+# 2. FFmpeg built with libvpx-vp9 (decoder) and libsvtav1 (encoder)
+# 3. Practical-RIFE 4.25 weights directory containing IFNet_HDv3.py and flownet.pkl
